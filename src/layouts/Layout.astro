@@ -51,7 +51,7 @@ const { title = SITE_TITLE, description = SITE_DESCRIPTION, awaitLocation = fals
       })();
     </script>
     <a href="#main" class="skip-link">Skip to content</a>
-    <header><Navbar /></header>
+    <header id={Astro.url.pathname === "/" ? "about" : undefined}><Navbar /></header>
     <main id="main"><slot /></main>
     <footer><Footer /></footer>
     <script is:inline>
