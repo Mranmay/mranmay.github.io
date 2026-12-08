@@ -6,9 +6,9 @@ export const SITE_DESCRIPTION =
 export const NAV_LINKS = [
   { title: "About", href: "/#about" },
   { title: "Research", href: "/research/" },
-  { title: "Papers", href: "/#publications" },
-  { title: "Blog", href: "/blog/" },
   { title: "CV", href: "/cv/" },
+  { title: "Blog", href: "/blog/" },
+  { title: "Personal", href: "/personal/" },
 ];
 
 export const PROFILE_LINKS = [
