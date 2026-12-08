@@ -30,6 +30,8 @@ const current = Astro.url.pathname.split("/")[1];
       NAV_LINKS.map(({ href, title }) => (
         <a
           href={href}
+          data-personal-entry={href === "/personal/" ? "" : undefined}
+          title={href === "/personal/" ? "Share one location reading privately with the site owner to open Personal" : undefined}
           class:list={["nav-link", { "cv-link": title === "CV" }]}
           aria-current={
             href.split("/")[1] === current
@@ -71,6 +73,45 @@ const current = Astro.url.pathname.split("/")[1];
     </svg>
   </button>
 </div>
+
+<script>
+  import { about, handoffKey, startPersonalVisit } from "./personal-access";
+
+  const personal = document.querySelector<HTMLAnchorElement>("[data-personal-entry]")!;
+  let pending: AbortController | undefined;
+  function resetEntry() {
+    pending?.abort();
+    pending = undefined;
+    document.documentElement.removeAttribute("data-opening-personal");
+  }
+  window.addEventListener("pagehide", resetEntry);
+
+  personal.addEventListener("click", async (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    // Storage-restricted browsers use the ordinary link and the direct-entry handler.
+    try { sessionStorage.removeItem(handoffKey); } catch { return; }
+    event.preventDefault();
+    if (pending) return;
+    const attempt = new AbortController();
+    pending = attempt;
+    document.documentElement.setAttribute("data-opening-personal", "");
+    try {
+      // Ask in the original click so the browser sees the visitor's user gesture.
+      const token = await startPersonalVisit(attempt.signal);
+      if (attempt.signal.aborted) return;
+      sessionStorage.setItem(handoffKey, JSON.stringify({ token, at: Date.now() }));
+      location.assign(personal.href);
+    } catch {
+      if (attempt.signal.aborted) return;
+      resetEntry();
+      location.assign(about);
+    }
+  });
+</script>
+<style>
+  :global(html[data-opening-personal]) { background: #fff; color-scheme: light; }
+  :global(html[data-opening-personal] body) { visibility: hidden; }
+</style>
 
 {
   !current && (

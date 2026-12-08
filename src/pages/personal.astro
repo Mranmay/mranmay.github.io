@@ -6,13 +6,10 @@ import BaseHead from "@/components/BaseHead.astro";
   <head>
     <BaseHead title="Personal | Mranmay Shetty" description="A question and a place to leave me a message." />
     <meta name="color-scheme" content="light" />
+    <noscript><meta http-equiv="refresh" content="0;url=/#about" /></noscript>
   </head>
   <body>
     <main class="personal" aria-label="Personal">
-      <div id="entry">
-        <button id="locate" class="button quiet" type="button" title="Share and privately save one location reading with the site owner" hidden>Share location</button>
-        <noscript>Enable JavaScript to share your location.</noscript>
-      </div>
       <form id="quiz" hidden>
         <h1><label for="answer">Favorite Italian Brainrot?</label></h1>
         <input type="text" id="answer" required maxlength="120" autocapitalize="none" autocomplete="off" spellcheck="false" />
@@ -26,78 +23,61 @@ import BaseHead from "@/components/BaseHead.astro";
       <p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
     </main>
     <script>
-      const entry = document.querySelector<HTMLElement>("#entry")!;
-      const locate = document.querySelector<HTMLButtonElement>("#locate")!;
+      import { about, handoffKey, postPersonal, startPersonalVisit } from "@/components/personal-access";
+
       const quiz = document.querySelector<HTMLFormElement>("#quiz")!;
       const answer = document.querySelector<HTMLInputElement>("#answer")!;
       const note = document.querySelector<HTMLFormElement>("#note")!;
       const message = document.querySelector<HTMLTextAreaElement>("#message")!;
       const status = document.querySelector<HTMLElement>("#status")!;
-      const endpoint = "https://mranmay-visitor-countries.snappy-spoon-2762.chatgpt.site/personal/";
-      const token = crypto.randomUUID();
-      let position: Record<string, number | null> | undefined;
+      let token: string;
+      const departure = new AbortController();
+      window.addEventListener("pagehide", () => departure.abort(), { once: true });
 
-      async function post(action: string, payload: object) {
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 15000);
+      function entryReceipt(): string | undefined {
+        // Only the opaque receipt crosses pages. Reloading the quiz reuses its visit.
+        if (typeof history.state?.personalVisit === "string") return history.state.personalVisit;
         try {
-          const response = await fetch(endpoint + action, {
-            method: "POST",
-            credentials: "omit",
-            cache: "no-store",
-            headers: { "Content-Type": "text/plain" },
-            body: JSON.stringify({ token, ...payload }),
-            signal: controller.signal,
-          });
-          return response.status;
-        } catch {
-          return 0;
-        } finally {
-          window.clearTimeout(timer);
-        }
+          const raw = sessionStorage.getItem(handoffKey);
+          sessionStorage.removeItem(handoffKey);
+          if (!raw) return;
+          const receipt = JSON.parse(raw);
+          if (typeof receipt.token === "string" && Date.now() - receipt.at < 60000) return receipt.token;
+        } catch { /* A direct visit also works without session storage. */ }
       }
 
-      async function requestLocation() {
-        if (entry.hidden || locate.disabled) return;
-        if (!navigator.geolocation) {
-          status.textContent = "This browser can’t provide a location reading.";
-          return;
-        }
-        locate.disabled = true;
-        status.textContent = position ? "Saving your location…" : "Waiting for your device’s location…";
+      async function openQuiz() {
+        if (window.top !== window.self) return;
         try {
-          if (!position) {
-            const fix = await new Promise<GeolocationPosition>((resolve, reject) =>
-              navigator.geolocation.getCurrentPosition(resolve, reject, {
-                enableHighAccuracy: true, maximumAge: 0, timeout: 20000,
-              }));
-            const { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed } = fix.coords;
-            position = { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed, timestamp: fix.timestamp };
+          const receipt = entryReceipt();
+          if (receipt) {
+            token = receipt;
+          } else {
+            // A bookmarked or external link should not silently record a new visit
+            // using an old permission. The Personal navigation link is the way in.
+            const fromSite = document.referrer && new URL(document.referrer).origin === location.origin;
+            if (!fromSite) {
+              const permission = await navigator.permissions?.query({ name: "geolocation" }).catch(() => undefined);
+              if (permission?.state !== "prompt") { location.replace(about); return; }
+            }
+            token = await startPersonalVisit(departure.signal);
           }
-          const result = await post("location", { position });
-          if (result !== 204) {
-            status.textContent = result === 429 ? "Personal is busy. Try again in a minute." : "Couldn’t confirm the location was saved. Try again.";
-            locate.textContent = "Retry";
-            return;
-          }
-          position = undefined;
-          entry.hidden = true;
+          if (departure.signal.aborted) return;
+          history.replaceState({ ...history.state, personalVisit: token }, "");
           quiz.hidden = false;
-          status.textContent = "";
           answer.focus();
-        } catch (error) {
-          const code = (error as GeolocationPositionError)?.code;
-          status.textContent = code === 1
-            ? "Location access is blocked. You can change it in your browser’s site settings and try again."
-            : "Your device couldn’t get a location reading. Check location services and try again.";
-          locate.textContent = "Retry location";
-        } finally {
-          locate.disabled = false;
+        } catch {
+          if (!departure.signal.aborted) location.replace(about);
         }
       }
-
-      locate.addEventListener("click", requestLocation);
-      locate.hidden = false;
+      window.addEventListener("pageshow", (event) => {
+        if (event.persisted && !token) location.replace(about);
+      });
+      if (document.hidden) {
+        document.addEventListener("visibilitychange", () => { if (!document.hidden) void openQuiz(); }, { once: true });
+      } else {
+        void openQuiz();
+      }
 
       quiz.addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -105,7 +85,7 @@ import BaseHead from "@/components/BaseHead.astro";
         if (button.disabled) return;
         button.disabled = true;
         status.textContent = "Checking…";
-        const result = await post("answer", { answer: answer.value });
+        const result = await postPersonal(token, "answer", { answer: answer.value });
         button.disabled = false;
         if (result === 204) {
           quiz.hidden = true;
@@ -130,7 +110,7 @@ import BaseHead from "@/components/BaseHead.astro";
         button.disabled = true;
         message.readOnly = true;
         status.textContent = "Sending…";
-        const result = await post("message", { message: message.value });
+        const result = await postPersonal(token, "message", { message: message.value });
         if (result === 204 || result === 409) {
           note.hidden = true;
           message.value = "";
