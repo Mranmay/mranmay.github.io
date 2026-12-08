@@ -1,5 +1,4 @@
 const endpoint = "https://mranmay-visitor-countries.snappy-spoon-2762.chatgpt.site/personal/";
-export const handoffKey = "personal.entry";
 export const about = "/#about";
 
 export async function postPersonal(token: string, action: string, payload: object) {
@@ -19,7 +18,7 @@ export async function postPersonal(token: string, action: string, payload: objec
   }
 }
 
-export async function startPersonalVisit(cancelled: AbortSignal) {
+export async function startPersonalVisit(token: string, cancelled: AbortSignal) {
   const fix = await new Promise<GeolocationPosition>((resolve, reject) => {
     navigator.geolocation.getCurrentPosition(resolve, reject, {
       enableHighAccuracy: true, maximumAge: 0, timeout: 20000,
@@ -27,10 +26,8 @@ export async function startPersonalVisit(cancelled: AbortSignal) {
   });
   if (cancelled.aborted) throw new Error("Page left");
   const { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed } = fix.coords;
-  const token = crypto.randomUUID();
   const result = await postPersonal(token, "location", {
     position: { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed, timestamp: fix.timestamp },
   });
   if (result !== 204) throw new Error("Personal unavailable");
-  return token;
 }
