@@ -45,7 +45,7 @@
   --accent: #c2b9ff;
   --button-bg: #eeeafc;
   --button-ink: #16121f;
-  --hero-name: #e6ddff;
+  --hero-ink: #f1f0eb;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
@@ -57,7 +57,7 @@
   --accent: #594486;
   --button-bg: #292135;
   --button-ink: #fff;
-  --hero-name: #655286;
+  --hero-ink: #242421;
   color-scheme: light;
 }
 * {
@@ -170,7 +170,7 @@ body:has(.hero) > header {
   white-space: nowrap;
 }
 .wordmark svg {
-  color: var(--accent);
+  color: var(--muted);
 }
 .masthead nav {
   gap: clamp(0.8rem, 2.3vw, 2.25rem);
@@ -187,7 +187,7 @@ body:has(.hero) > header {
   text-underline-offset: 0.35em;
 }
 .nav-link[aria-current] {
-  color: var(--accent);
+  text-decoration-color: var(--accent);
 }
 .cv-link {
   border: 1px solid var(--rule);
@@ -247,6 +247,13 @@ body:has(.hero) > header {
 .hero + .home-section {
   padding-top: clamp(1.3rem, 2.8vw, 2.6rem);
 }
+.hero + .home-section .section-head {
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--rule);
+}
+.hero + .home-section .section-head .text-link {
+  color: var(--muted);
+}
 .hero-inner {
   position: relative;
   z-index: 2;
@@ -261,15 +268,12 @@ body:has(.hero) > header {
   pointer-events: auto;
 }
 .hero h1 {
-  font-size: clamp(4.5rem, 7.7vw, 8rem);
+  font-size: clamp(4rem, 5.4vw, 4.75rem);
+  color: var(--hero-ink);
   line-height: 0.96;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.035em;
   margin-bottom: clamp(1.1rem, 2.4vw, 2rem);
   text-shadow: 0 2px 20px rgb(var(--surface-rgb) / .66);
-}
-.hero h1 em {
-  font-weight: 400;
-  color: var(--hero-name);
 }
 .hero-copy {
   max-width: min(37rem, 51%);
@@ -285,7 +289,7 @@ body:has(.hero) > header {
   color: inherit;
   font: inherit;
   text-decoration: underline;
-  text-decoration-color: var(--accent);
+  text-decoration-color: var(--muted);
   text-underline-offset: .2em;
   text-decoration-thickness: 1px;
 }
@@ -317,6 +321,10 @@ body:has(.hero) > header {
 }
 .button.quiet {
   border-color: var(--muted);
+}
+.hero-links .button.quiet {
+  color: var(--hero-ink);
+  background: rgb(var(--surface-rgb) / .65);
 }
 .hero-links .text-link {
   margin-inline-start: 0.35rem;
@@ -694,7 +702,6 @@ body > footer {
     min-height: calc(var(--tissue-height) - 1.75rem);
     margin: 0;
   }
-  .hero h1 em { margin-inline-start: 0.04em; }
   .hero-copy { max-width: 38rem; font-size: 1rem; }
   .hero-links { margin-top: 1.1rem; }
   .project-grid,
