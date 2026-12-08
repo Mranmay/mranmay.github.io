@@ -119,7 +119,7 @@
     const counts = new Map(countries.map(r => [r.country, r.visits]));
     const names = new Intl.DisplayNames(["en"], { type: "region" });
     const name = (code: string) => code === "XX" ? "Unknown location" : names.of(code) || code;
-    highlights.replaceChildren(...countries.slice(0, 4).map(({ country, visits }) => flagButton(country, name(country), visits)));
+    highlights.replaceChildren(...countries.map(({ country, visits }) => flagButton(country, name(country), visits)));
     if (!countries.length) highlights.textContent = "No visits recorded yet.";
     details.hidden = false;
     details.addEventListener("toggle", () => {
