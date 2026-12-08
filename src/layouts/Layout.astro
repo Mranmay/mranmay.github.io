@@ -3,12 +3,26 @@ import BaseHead from "@/components/BaseHead.astro";
 import Navbar from "@/components/Navbar.astro";
 import Footer from "@/components/Footer.astro";
 import { SITE_DESCRIPTION, SITE_TITLE } from "@/consts";
-const { title = SITE_TITLE, description = SITE_DESCRIPTION } = Astro.props;
+const { title = SITE_TITLE, description = SITE_DESCRIPTION, awaitLocation = false } = Astro.props;
 ---
 
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-awaiting-location={awaitLocation ? "" : undefined}>
   <head>
+    {awaitLocation && (
+      <>
+        <style is:inline>
+          html[data-awaiting-location] {
+            background: #fff !important;
+            color-scheme: only light;
+            forced-color-adjust: none;
+            overflow: hidden;
+          }
+          html[data-awaiting-location] body { display: none !important; }
+        </style>
+        <noscript><meta http-equiv="refresh" content="0;url=/#about" /></noscript>
+      </>
+    )}
     <script is:inline>
       try {
         if (localStorage.getItem("theme") === "light")

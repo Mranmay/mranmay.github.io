@@ -168,6 +168,10 @@
   }
 
   function schedule() {
+    if (document.documentElement.hasAttribute("data-awaiting-location")) {
+      document.addEventListener("personal:opened", schedule, { once: true });
+      return;
+    }
     if ("requestIdleCallback" in window) window.requestIdleCallback(loadCountries, { timeout: 1500 });
     else globalThis.setTimeout(loadCountries, 100);
   }

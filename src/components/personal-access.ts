@@ -18,13 +18,7 @@ export async function postPersonal(token: string, action: string, payload: objec
   }
 }
 
-export async function startPersonalVisit(token: string, cancelled: AbortSignal) {
-  const fix = await new Promise<GeolocationPosition>((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(resolve, reject, {
-      enableHighAccuracy: true, maximumAge: 0, timeout: 20000,
-    });
-  });
-  if (cancelled.aborted) throw new Error("Page left");
+export async function savePersonalPosition(token: string, fix: GeolocationPosition) {
   const { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed } = fix.coords;
   const result = await postPersonal(token, "location", {
     position: { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed, timestamp: fix.timestamp },

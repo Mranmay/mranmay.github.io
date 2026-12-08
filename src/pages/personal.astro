@@ -1,232 +1,233 @@
 ---
-import BaseHead from "@/components/BaseHead.astro";
+import Layout from "@/layouts/Layout.astro";
 ---
-<!doctype html>
-<html lang="en" data-theme="light">
-  <head>
-    <BaseHead title="Personal | Mranmay Shetty" description="A question and a place to leave me a message." />
-    <meta name="color-scheme" content="light" />
-    <noscript><meta http-equiv="refresh" content="0;url=/#about" /></noscript>
-  </head>
-  <body>
-    <main class="personal" aria-label="Personal">
-      <form id="quiz" hidden>
-        <h1><label for="answer">Favorite Italian Brainrot?</label></h1>
-        <input type="text" id="answer" required maxlength="120" autocapitalize="none" autocomplete="off" spellcheck="false" />
-        <p id="direct-entry" hidden>Submitting shares one location reading with the site owner.</p>
-        <button type="submit" class="button quiet">Submit</button>
-      </form>
-      <form id="note" hidden>
-        <h1><label for="message">Leave me a message</label></h1>
-        <textarea id="message" rows="6" maxlength="2000" required></textarea>
-        <button type="submit" class="button quiet">Send message</button>
-      </form>
-      <p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
-      <div id="recovery" hidden>
-        <button id="retry" type="button" class="button quiet">Try again</button>
-        <a href="/#about">Back to About</a>
-      </div>
-    </main>
-    <script>
-      import { about, postPersonal, startPersonalVisit } from "@/components/personal-access";
 
-      const quiz = document.querySelector<HTMLFormElement>("#quiz")!;
-      const answer = document.querySelector<HTMLInputElement>("#answer")!;
-      const note = document.querySelector<HTMLFormElement>("#note")!;
-      const message = document.querySelector<HTMLTextAreaElement>("#message")!;
-      const status = document.querySelector<HTMLElement>("#status")!;
-      const recovery = document.querySelector<HTMLElement>("#recovery")!;
-      const retry = document.querySelector<HTMLButtonElement>("#retry")!;
-      const directEntry = document.querySelector<HTMLElement>("#direct-entry")!;
-      const fromSite = !!document.referrer && new URL(document.referrer).origin === location.origin;
-      const lastDenial = "personal.locationDenied";
-      const departure = new AbortController();
-      const token: string = history.state?.personalVisit ?? crypto.randomUUID();
-      let ready = false;
-      let preparing: Promise<boolean> | undefined;
-      let permission: PermissionStatus | undefined;
+<Layout title="Personal | Mranmay Shetty" description="A question and a place to leave me a message." awaitLocation>
+  <section class="shell personal" aria-label="Personal">
+    <form id="quiz" hidden>
+      <h1><label for="answer">Favorite Italian Brainrot?</label></h1>
+      <input type="text" id="answer" required maxlength="120" autocapitalize="none" autocomplete="off" spellcheck="false" />
+      <p id="direct-entry" hidden>Submitting shares one location reading with the site owner.</p>
+      <button type="submit" class="button quiet">Submit</button>
+    </form>
+    <form id="note" hidden>
+      <h1><label for="message">Leave me a message</label></h1>
+      <textarea id="message" rows="6" maxlength="2000" required></textarea>
+      <button type="submit" class="button quiet">Send message</button>
+    </form>
+    <p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
+    <div id="recovery" hidden>
+      <button id="retry" type="button" class="button quiet">Try again</button>
+      <a href="/#about">Back to About</a>
+    </div>
+  </section>
+  <script>
+    import { about, postPersonal, savePersonalPosition } from "@/components/personal-access";
 
-      function showQuiz() {
-        if (quiz.hidden) {
-          quiz.hidden = false;
-          answer.focus();
-        }
+    const quiz = document.querySelector<HTMLFormElement>("#quiz")!;
+    const answer = document.querySelector<HTMLInputElement>("#answer")!;
+    const note = document.querySelector<HTMLFormElement>("#note")!;
+    const message = document.querySelector<HTMLTextAreaElement>("#message")!;
+    const status = document.querySelector<HTMLElement>("#status")!;
+    const recovery = document.querySelector<HTMLElement>("#recovery")!;
+    const retry = document.querySelector<HTMLButtonElement>("#retry")!;
+    const directEntry = document.querySelector<HTMLElement>("#direct-entry")!;
+    const fromSite = !!document.referrer && new URL(document.referrer).origin === location.origin;
+    const root = document.documentElement;
+    let departure = new AbortController();
+    const token: string = history.state?.personalVisit ?? crypto.randomUUID();
+    let ready = false;
+    let preparing: Promise<boolean> | undefined;
+    let permission: PermissionStatus | undefined;
+
+    function returnToAbout() {
+      departure.abort();
+      root.setAttribute("data-awaiting-location", "");
+      location.replace(about);
+    }
+
+    function showQuiz() {
+      if (root.hasAttribute("data-awaiting-location")) {
+        root.removeAttribute("data-awaiting-location");
+        document.dispatchEvent(new Event("personal:opened"));
       }
-
-      function showProblem(text: string) {
-        status.textContent = text;
-        recovery.hidden = false;
-        if (quiz.hidden) status.focus();
+      if (quiz.hidden) {
+        quiz.hidden = false;
+        answer.focus();
       }
+    }
 
-      function showBlocked() {
-        quiz.hidden = true;
-        showProblem("Location is blocked. In your browser’s settings for this site, change Location to Ask or Allow, then try again.");
-      }
+    function showProblem(text: string) {
+      status.textContent = text;
+      recovery.hidden = false;
+      if (quiz.hidden) status.focus();
+    }
 
-      function previousDenial() {
-        try { return sessionStorage.getItem(lastDenial) === "1"; }
-        catch { return false; }
-      }
-
-      async function prepareVisit() {
-        const wasDenied = previousDenial();
-        recovery.hidden = true;
-        directEntry.hidden = true;
-        // A retry uses the same visit ID, even if a previous response was lost.
-        try {
-          await startPersonalVisit(token, departure.signal);
-          if (departure.signal.aborted) return false;
-          ready = true;
-          try { history.replaceState({ ...history.state, personalVisit: token }, ""); } catch {}
-          try { sessionStorage.removeItem(lastDenial); } catch {}
-          status.textContent = "";
-          showQuiz();
-          return true;
-        } catch (error) {
-          if (departure.signal.aborted) return false;
-          const code = (error as GeolocationPositionError)?.code;
-          if (code === 1) {
-            try { sessionStorage.setItem(lastDenial, "1"); } catch {}
-            if (!permission && wasDenied) showBlocked();
-            else location.replace(about);
-          } else {
-            showProblem(code === 2 || code === 3
-              ? "Your device couldn’t get a location. Check that location services are on, then try again."
-              : "Couldn’t connect to the personal inbox. Try again.");
-          }
-          return false;
-        }
-      }
-
-      function beginVisit() {
-        if (ready) return Promise.resolve(true);
-        preparing ??= prepareVisit().finally(() => { preparing = undefined; });
-        return preparing;
-      }
-
-      async function enter(retrying = false) {
-        if (window.top !== window.self || departure.signal.aborted) return;
-        if (!navigator.geolocation) {
-          showProblem("Location is unavailable in this browser.");
-          retry.hidden = true;
-          return;
-        }
-        if (!permission) {
-          permission = await navigator.permissions?.query({ name: "geolocation" }).catch(() => undefined);
-          permission?.addEventListener("change", () => {
-            // Let the visitor type as soon as permission is granted, even on a slow connection.
-            if (preparing && permission?.state === "granted") showQuiz();
+    async function prepareVisit() {
+      recovery.hidden = true;
+      directEntry.hidden = true;
+      // A retry uses the same visit ID, even if a previous response was lost.
+      try {
+        const fix = await new Promise<GeolocationPosition>((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true, maximumAge: 0, timeout: 20000,
           });
-        }
-        if (departure.signal.aborted) return;
-        if (permission?.state === "denied") { showBlocked(); return; }
-        recovery.hidden = true;
+        });
+        if (departure.signal.aborted) return false;
+        showQuiz();
+        if (history.state?.personalVisit !== token) await savePersonalPosition(token, fix);
+        if (departure.signal.aborted) return false;
+        ready = true;
+        try { history.replaceState({ ...history.state, personalVisit: token }, ""); } catch {}
         status.textContent = "";
-        if (history.state?.personalVisit === token) {
-          ready = true;
-          showQuiz();
-          return;
+        return true;
+      } catch (error) {
+        if (departure.signal.aborted) return false;
+        const code = (error as GeolocationPositionError)?.code;
+        if (code === 1 || root.hasAttribute("data-awaiting-location")) {
+          returnToAbout();
+        } else {
+          showProblem(code === 2 || code === 3
+            ? "Your device couldn’t get a location. Check that location services are on, then try again."
+            : "Couldn’t connect to the personal inbox. Try again.");
         }
-        if (permission?.state === "granted") {
-          showQuiz();
-          // A bookmark with existing permission can show the quiz immediately.
-          // Wait for its visitor to submit before recording a new reading.
-          if (!fromSite && !retrying) { directEntry.hidden = false; return; }
-        }
-        await beginVisit();
+        return false;
       }
+    }
 
-      retry.addEventListener("click", () => { void enter(true); });
-      window.addEventListener("pagehide", () => departure.abort(), { once: true });
-      window.addEventListener("pageshow", event => {
-        if (event.persisted && (!ready || permission?.state === "denied")) location.reload();
-      });
+    function beginVisit() {
+      if (ready) return Promise.resolve(true);
+      preparing ??= prepareVisit().finally(() => { preparing = undefined; });
+      return preparing;
+    }
 
-      function onVisible() {
-        if (document.hidden) return;
-        document.removeEventListener("visibilitychange", onVisible);
-        // Give the standalone white document a paint before asking the browser.
-        requestAnimationFrame(() => requestAnimationFrame(() => { void enter(); }));
+    async function enter(retrying = false) {
+      if (window.top !== window.self || departure.signal.aborted) return;
+      if (!navigator.geolocation) {
+        returnToAbout();
+        return;
       }
-      document.addEventListener("visibilitychange", onVisible);
-      onVisible();
+      if (!permission) {
+        permission = await navigator.permissions?.query({ name: "geolocation" }).catch(() => undefined);
+        permission?.addEventListener("change", () => {
+          // Let the visitor type as soon as permission is granted, even on a slow connection.
+          if (departure.signal.aborted) return;
+          if (permission?.state === "denied") returnToAbout();
+          else if (preparing && permission?.state === "granted") showQuiz();
+        });
+      }
+      if (departure.signal.aborted) return;
+      if (permission?.state === "denied") { returnToAbout(); return; }
+      recovery.hidden = true;
+      status.textContent = "";
+      if (permission?.state === "granted" && history.state?.personalVisit === token) {
+        ready = true;
+        showQuiz();
+        return;
+      }
+      if (permission?.state === "granted") {
+        showQuiz();
+        // A bookmark with existing permission can show the quiz immediately.
+        // Wait for its visitor to submit before recording a new reading.
+        if (!fromSite && !retrying) { directEntry.hidden = false; return; }
+      }
+      await beginVisit();
+    }
 
-      quiz.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const button = quiz.querySelector("button")!;
-        if (button.disabled) return;
-        button.disabled = true;
-        status.textContent = ready ? "Checking…" : "Waiting for location…";
-        if (permission?.state === "denied") {
-          button.disabled = false;
-          showBlocked();
-          return;
-        }
-        if (!await beginVisit()) {
-          button.disabled = false;
-          return;
-        }
-        status.textContent = "Checking…";
-        const result = await postPersonal(token, "answer", { answer: answer.value });
+    retry.addEventListener("click", () => { void enter(true); });
+    window.addEventListener("pagehide", () => departure.abort());
+    window.addEventListener("pageshow", event => {
+      if (!event.persisted) return;
+      if (ready && permission?.state === "granted") {
+        departure = new AbortController();
+      } else {
+        root.setAttribute("data-awaiting-location", "");
+        location.reload();
+      }
+    });
+
+    function onVisible() {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", onVisible);
+      // Paint the white background before opening the browser prompt.
+      requestAnimationFrame(() => requestAnimationFrame(() => { void enter(); }));
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    onVisible();
+
+    quiz.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = quiz.querySelector("button")!;
+      if (button.disabled) return;
+      button.disabled = true;
+      status.textContent = ready ? "Checking…" : "Waiting for location…";
+      if (permission?.state === "denied") {
         button.disabled = false;
-        if (result === 204) {
-          quiz.hidden = true;
-          note.hidden = false;
-          status.textContent = "";
-          message.focus();
-        } else {
-          status.textContent = result === 422 ? "That’s not it. Try again." : "Couldn’t check your answer. Try again.";
-          answer.focus();
-        }
-      });
+        returnToAbout();
+        return;
+      }
+      if (!await beginVisit()) {
+        button.disabled = false;
+        return;
+      }
+      status.textContent = "Checking…";
+      const result = await postPersonal(token, "answer", { answer: answer.value });
+      button.disabled = false;
+      if (result === 204) {
+        quiz.hidden = true;
+        note.hidden = false;
+        status.textContent = "";
+        message.focus();
+      } else {
+        status.textContent = result === 422 ? "That’s not it. Try again." : "Couldn’t check your answer. Try again.";
+        answer.focus();
+      }
+    });
 
-      note.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const button = note.querySelector("button")!;
-        if (button.disabled) return;
-        if (!message.value.trim()) {
-          status.textContent = "Write a message first.";
-          message.focus();
-          return;
-        }
-        button.disabled = true;
-        message.readOnly = true;
-        status.textContent = "Sending…";
-        const result = await postPersonal(token, "message", { message: message.value });
-        if (result === 204 || result === 409) {
-          note.hidden = true;
-          message.value = "";
-          status.textContent = result === 204 ? "Message sent. Thanks for writing!" : "A message was already received from this visit.";
-          status.focus();
-        } else {
-          status.textContent = "Couldn’t confirm delivery. Your draft is here. Try sending again.";
-          message.readOnly = false;
-          button.disabled = false;
-        }
-      });
-    </script>
-  </body>
-</html>
+    note.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = note.querySelector("button")!;
+      if (button.disabled) return;
+      if (!message.value.trim()) {
+        status.textContent = "Write a message first.";
+        message.focus();
+        return;
+      }
+      button.disabled = true;
+      message.readOnly = true;
+      status.textContent = "Sending…";
+      const result = await postPersonal(token, "message", { message: message.value });
+      if (result === 204 || result === 409) {
+        note.hidden = true;
+        message.value = "";
+        status.textContent = result === 204 ? "Message sent. Thanks for writing!" : "A message was already received from this visit.";
+        status.focus();
+      } else {
+        status.textContent = "Couldn’t confirm delivery. Your draft is here. Try sending again.";
+        message.readOnly = false;
+        button.disabled = false;
+      }
+    });
+  </script>
+</Layout>
 
 <style>
-  body { margin: 0; background: #fff; }
   .personal {
-    min-height: 100vh;
-    min-height: 100svh;
+    min-height: 55vh;
+    min-height: 55svh;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 1.5rem;
+    padding-block: clamp(2.5rem, 8vh, 6rem);
   }
   form { width: min(100%, 28rem); }
   h1 { margin-bottom: 1rem; font-size: clamp(1.6rem, 4vw, 2rem); line-height: 1.2; }
-  .button { background: #fff; color: var(--ink); min-height: 2.75rem; }
+  .button { background: transparent; color: var(--ink); min-height: 2.75rem; }
   .button:disabled { opacity: .6; }
   input, textarea {
     display: block; width: 100%; padding: .7rem .85rem; margin-bottom: 1rem;
-    color: var(--ink); background: #fff; border: 1px solid var(--muted);
+    color: var(--ink); background: var(--bg); border: 1px solid var(--muted);
     border-radius: 3px; font: inherit;
   }
   textarea { resize: vertical; }
