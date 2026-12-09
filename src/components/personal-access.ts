@@ -1,5 +1,4 @@
 const endpoint = "https://mranmay-visitor-countries.snappy-spoon-2762.chatgpt.site/personal/";
-export const about = "/#about";
 
 export async function postPersonal(token: string, action: string, payload: object) {
   const controller = new AbortController();

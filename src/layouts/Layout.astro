@@ -10,18 +10,17 @@ const { title = SITE_TITLE, description = SITE_DESCRIPTION, awaitLocation = fals
 <html lang="en" data-theme="dark" data-awaiting-location={awaitLocation ? "" : undefined}>
   <head>
     {awaitLocation && (
-      <>
-        <style is:inline>
-          html[data-awaiting-location] {
-            background: #fff !important;
-            color-scheme: only light;
-            forced-color-adjust: none;
-            overflow: hidden;
-          }
-          html[data-awaiting-location] body { display: none !important; }
-        </style>
-        <noscript><meta http-equiv="refresh" content="0;url=/#about" /></noscript>
-      </>
+      <style is:inline>
+        html[data-awaiting-location] {
+          --bg: #fff;
+          --ink: #191919;
+          --muted: #595959;
+          color-scheme: light;
+        }
+        html[data-awaiting-location] body > header,
+        html[data-awaiting-location] body > footer,
+        html:not([data-awaiting-location]) #personal-entry { display: none; }
+      </style>
     )}
     <script is:inline>
       try {
