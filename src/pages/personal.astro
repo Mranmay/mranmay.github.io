@@ -4,6 +4,11 @@ import Layout from "@/layouts/Layout.astro";
 
 <Layout title="Personal | Mranmay Shetty" description="A question and a place to leave me a message." awaitLocation>
   <section class="shell personal" aria-label="Personal">
+    <div id="personal-entry">
+      <h1>Personal</h1>
+      <p>To open this page, share one location reading with the site owner.</p>
+      <noscript><p>Enable JavaScript to continue.</p></noscript>
+    </div>
     <form id="quiz" hidden>
       <h1><label for="answer">Favorite Italian Brainrot?</label></h1>
       <input type="text" id="answer" required maxlength="120" autocapitalize="none" autocomplete="off" spellcheck="false" />
@@ -16,13 +21,13 @@ import Layout from "@/layouts/Layout.astro";
       <button type="submit" class="button quiet">Send message</button>
     </form>
     <p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
-    <div id="recovery" hidden>
-      <button id="retry" type="button" class="button quiet">Try again</button>
+    <div id="recovery">
+      <button id="retry" type="button" class="button quiet" hidden>Share location</button>
       <a href="/#about">Back to About</a>
     </div>
   </section>
   <script>
-    import { about, postPersonal, savePersonalPosition } from "@/components/personal-access";
+    import { postPersonal, savePersonalPosition } from "@/components/personal-access";
 
     const quiz = document.querySelector<HTMLFormElement>("#quiz")!;
     const answer = document.querySelector<HTMLInputElement>("#answer")!;
@@ -40,17 +45,14 @@ import Layout from "@/layouts/Layout.astro";
     let preparing: Promise<boolean> | undefined;
     let permission: PermissionStatus | undefined;
 
-    function returnToAbout() {
-      departure.abort();
-      root.setAttribute("data-awaiting-location", "");
-      location.replace(about);
-    }
+    const blocked = "Location access is blocked. Allow location for this site in your browser settings, then try again.";
 
     function showQuiz() {
       if (root.hasAttribute("data-awaiting-location")) {
         root.removeAttribute("data-awaiting-location");
         document.dispatchEvent(new Event("personal:opened"));
       }
+      recovery.hidden = true;
       if (quiz.hidden) {
         quiz.hidden = false;
         answer.focus();
@@ -60,97 +62,111 @@ import Layout from "@/layouts/Layout.astro";
     function showProblem(text: string) {
       status.textContent = text;
       recovery.hidden = false;
+      retry.textContent = "Try again";
       if (quiz.hidden) status.focus();
     }
 
-    async function prepareVisit() {
-      recovery.hidden = true;
+    function lockEntry() {
+      ready = false;
+      root.setAttribute("data-awaiting-location", "");
+      quiz.hidden = true;
+      note.hidden = true;
+      showProblem(blocked);
+    }
+
+    async function prepareVisit(signal: AbortSignal) {
       directEntry.hidden = true;
-      // A retry uses the same visit ID, even if a previous response was lost.
+      status.textContent = "Waiting for location…";
+      // Called synchronously from the share button on browsers that require a tap.
       try {
         const fix = await new Promise<GeolocationPosition>((resolve, reject) => {
           navigator.geolocation.getCurrentPosition(resolve, reject, {
             enableHighAccuracy: true, maximumAge: 0, timeout: 20000,
           });
         });
-        if (departure.signal.aborted) return false;
+        if (signal.aborted) return false;
         showQuiz();
         if (history.state?.personalVisit !== token) await savePersonalPosition(token, fix);
-        if (departure.signal.aborted) return false;
+        if (signal.aborted) return false;
         ready = true;
         try { history.replaceState({ ...history.state, personalVisit: token }, ""); } catch {}
         status.textContent = "";
         return true;
       } catch (error) {
-        if (departure.signal.aborted) return false;
+        if (signal.aborted) return false;
         const code = (error as GeolocationPositionError)?.code;
-        if (code === 1 || root.hasAttribute("data-awaiting-location")) {
-          returnToAbout();
-        } else {
-          showProblem(code === 2 || code === 3
-            ? "Your device couldn’t get a location. Check that location services are on, then try again."
-            : "Couldn’t connect to the personal inbox. Try again.");
-        }
+        if (code === 1) lockEntry();
+        else showProblem(code === 2 || code === 3
+          ? "Your device couldn’t get a location. Check that location services are on, then try again."
+          : "Couldn’t connect to the personal inbox. Try again.");
         return false;
       }
     }
 
     function beginVisit() {
       if (ready) return Promise.resolve(true);
-      preparing ??= prepareVisit().finally(() => { preparing = undefined; });
+      if (!preparing) {
+        retry.disabled = true;
+        const signal = departure.signal;
+        preparing = prepareVisit(signal).finally(() => {
+          if (!signal.aborted) {
+            preparing = undefined;
+            retry.disabled = false;
+          }
+        });
+      }
       return preparing;
     }
 
-    async function enter(retrying = false) {
-      if (window.top !== window.self || departure.signal.aborted) return;
-      if (!navigator.geolocation) {
-        returnToAbout();
+    async function enter() {
+      if (window.top !== window.self || !navigator.geolocation) {
+        status.textContent = "Open this page in a browser with location access to continue.";
         return;
       }
-      if (!permission) {
-        permission = await navigator.permissions?.query({ name: "geolocation" }).catch(() => undefined);
-        permission?.addEventListener("change", () => {
-          // Let the visitor type as soon as permission is granted, even on a slow connection.
-          if (departure.signal.aborted) return;
-          if (permission?.state === "denied") returnToAbout();
-          else if (preparing && permission?.state === "granted") showQuiz();
-        });
-      }
-      if (departure.signal.aborted) return;
-      if (permission?.state === "denied") { returnToAbout(); return; }
-      recovery.hidden = true;
-      status.textContent = "";
-      if (permission?.state === "granted" && history.state?.personalVisit === token) {
+      retry.hidden = false;
+      try {
+        permission = await navigator.permissions?.query({ name: "geolocation" });
+      } catch { /* The share button also works without a permission query. */ }
+      if (!permission || departure.signal.aborted) return;
+      permission.addEventListener("change", () => {
+        if (departure.signal.aborted) return;
+        if (permission?.state === "denied") {
+          departure.abort();
+          departure = new AbortController();
+          preparing = undefined;
+          retry.disabled = false;
+          lockEntry();
+        } else if (permission?.state === "granted" && preparing) {
+          showQuiz();
+        } else if (root.hasAttribute("data-awaiting-location") && !preparing) {
+          status.textContent = "";
+        }
+      });
+      if (preparing || ready) return;
+      if (permission.state === "denied") { lockEntry(); return; }
+      if (permission.state !== "granted") return;
+      showQuiz();
+      if (history.state?.personalVisit === token) {
         ready = true;
-        showQuiz();
-        return;
+      } else if (fromSite) {
+        await beginVisit();
+      } else {
+        // A bookmarked page with existing permission records the reading on submit.
+        directEntry.hidden = false;
       }
-      if (permission?.state === "granted") {
-        showQuiz();
-        // A bookmark with existing permission can show the quiz immediately.
-        // Wait for its visitor to submit before recording a new reading.
-        if (!fromSite && !retrying) { directEntry.hidden = false; return; }
-      }
-      await beginVisit();
     }
 
-    retry.addEventListener("click", () => { void enter(true); });
+    retry.addEventListener("click", () => { void beginVisit(); });
     window.addEventListener("pagehide", () => departure.abort());
     window.addEventListener("pageshow", event => {
       if (!event.persisted) return;
-      if (ready && permission?.state === "granted") {
-        departure = new AbortController();
-      } else {
-        root.setAttribute("data-awaiting-location", "");
-        location.reload();
-      }
+      if (ready && permission?.state === "granted") departure = new AbortController();
+      else location.reload();
     });
-
     function onVisible() {
       if (document.hidden) return;
       document.removeEventListener("visibilitychange", onVisible);
-      // Paint the white background before opening the browser prompt.
-      requestAnimationFrame(() => requestAnimationFrame(() => { void enter(); }));
+      void enter();
     }
     document.addEventListener("visibilitychange", onVisible);
     onVisible();
@@ -163,7 +179,7 @@ import Layout from "@/layouts/Layout.astro";
       status.textContent = ready ? "Checking…" : "Waiting for location…";
       if (permission?.state === "denied") {
         button.disabled = false;
-        returnToAbout();
+        lockEntry();
         return;
       }
       if (!await beginVisit()) {
@@ -171,8 +187,10 @@ import Layout from "@/layouts/Layout.astro";
         return;
       }
       status.textContent = "Checking…";
+      const signal = departure.signal;
       const result = await postPersonal(token, "answer", { answer: answer.value });
       button.disabled = false;
+      if (signal.aborted) return;
       if (result === 204) {
         quiz.hidden = true;
         note.hidden = false;
@@ -231,6 +249,7 @@ import Layout from "@/layouts/Layout.astro";
     border-radius: 3px; font: inherit;
   }
   textarea { resize: vertical; }
+  #personal-entry { max-width: 28rem; text-align: center; }
   #status { max-width: 28rem; text-align: center; }
   #recovery:not([hidden]) { display: flex; gap: 1rem; align-items: center; margin-top: 1rem; }
   #recovery a { text-decoration: underline; }
