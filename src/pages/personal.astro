@@ -3,6 +3,14 @@ import Layout from "@/layouts/Layout.astro";
 ---
 
 <Layout title="Personal | Mranmay Shetty" description="A question and a place to leave me a message." awaitLocation>
+  <section slot="location-retry" id="location-retry" aria-label="Location permission" hidden>
+    <div id="native-retry"></div>
+    <div id="settings-retry" hidden>
+      <p>To open Personal, change Location to Ask or Allow in this site's browser settings.</p>
+      <button type="button" class="button quiet">Try again</button>
+    </div>
+    <a href="/#about">Back to About</a>
+  </section>
   <section class="shell personal" aria-label="Personal">
     <template id="personal-content">
       <form id="quiz" hidden>
@@ -37,6 +45,9 @@ import Layout from "@/layouts/Layout.astro";
     const directEntry = template.content.querySelector<HTMLElement>("#direct-entry")!;
     const fromSite = !!document.referrer && new URL(document.referrer).origin === location.origin;
     const root = document.documentElement;
+    const gate = document.querySelector<HTMLElement>("#location-retry")!;
+    const settings = document.querySelector<HTMLElement>("#settings-retry")!;
+    const previewEntry = !fromSite && !history.state?.personalVisit;
     let departure = new AbortController();
     const token: string = history.state?.personalVisit ?? crypto.randomUUID();
     let ready = false;
@@ -46,6 +57,7 @@ import Layout from "@/layouts/Layout.astro";
 
     function showQuiz() {
       if (root.hasAttribute("data-awaiting-location")) {
+        gate.hidden = true;
         if (template.isConnected) template.replaceWith(template.content);
         root.removeAttribute("data-awaiting-location");
         document.dispatchEvent(new Event("personal:opened"));
@@ -71,10 +83,11 @@ import Layout from "@/layouts/Layout.astro";
     }
 
     async function prepareVisit(signal: AbortSignal, previewOnly: boolean) {
-      status.textContent = "Waiting for location…";
+      status.textContent = "";
       try {
         const fix = directFix ?? await requestPersonalPosition();
         if (signal.aborted) return false;
+        try { sessionStorage.removeItem("personal-location-denied"); } catch {}
         showQuiz();
         if (previewOnly) {
           directFix = fix;
@@ -93,7 +106,10 @@ import Layout from "@/layouts/Layout.astro";
       } catch (error) {
         if (signal.aborted) return false;
         const code = (error as GeolocationPositionError)?.code;
-        if (code === 1 || root.hasAttribute("data-awaiting-location")) returnToAbout();
+        if (code === 1) {
+          try { sessionStorage.setItem("personal-location-denied", "1"); } catch {}
+          if (gate.hidden) returnToAbout();
+        } else if (root.hasAttribute("data-awaiting-location")) returnToAbout();
         else showProblem(code === 2 || code === 3
           ? "Your device couldn’t get a location. Check that location services are on, then try again."
           : "Couldn’t connect to the personal inbox. Try again.");
@@ -116,34 +132,59 @@ import Layout from "@/layouts/Layout.astro";
       return preparing;
     }
 
-    async function observePermission() {
-      try {
-        permission = await navigator.permissions?.query({ name: "geolocation" });
-      } catch { /* The native location request also works without a permission query. */ }
-      if (!permission || departure.signal.aborted) return;
-      function onChange() {
-        if (departure.signal.aborted) return;
-        if (permission?.state === "denied") returnToAbout();
-        else if (permission?.state === "granted" && fromSite && preparing) showQuiz();
+    function offerRetry() {
+      gate.hidden = false;
+      if ("HTMLGeolocationElement" in window) {
+        // A trusted click on this browser-owned control can reopen a saved denial.
+        const control = document.createElement("geolocation") as HTMLElement & {
+          permissionStatus: PermissionState;
+          position: GeolocationPosition | null;
+        };
+        control.setAttribute("accuracymode", "precise");
+        control.addEventListener("promptdismiss", returnToAbout);
+        control.addEventListener("promptaction", () => {
+          if (control.permissionStatus !== "granted") returnToAbout();
+        });
+        control.addEventListener("location", () => {
+          if (departure.signal.aborted) return;
+          if (!control.position) return returnToAbout();
+          directFix = control.position;
+          void beginVisit(previewEntry);
+        });
+        document.querySelector("#native-retry")!.append(control);
+      } else {
+        settings.hidden = false;
+        settings.querySelector("button")!.addEventListener("click", () => { void beginVisit(previewEntry); });
       }
-      permission.addEventListener("change", onChange);
-      onChange();
     }
 
-    function enter() {
+    async function enter() {
       if (departure.signal.aborted) return;
       if (window.top !== window.self || !navigator.geolocation) {
         returnToAbout();
         return;
       }
-      // Every new document requests permission, independently of earlier visits.
-      void beginVisit(!fromSite && !history.state?.personalVisit);
-      void observePermission();
+      try { permission = await navigator.permissions?.query({ name: "geolocation" }); } catch {}
+      if (departure.signal.aborted) return;
+      permission?.addEventListener("change", () => {
+        if (departure.signal.aborted || !gate.hidden) return;
+        if (permission?.state === "denied") {
+          try { sessionStorage.setItem("personal-location-denied", "1"); } catch {}
+          returnToAbout();
+        }
+      });
+      let previouslyDenied = false;
+      if (!permission) {
+        try { previouslyDenied = sessionStorage.getItem("personal-location-denied") === "1"; } catch {}
+      }
+      if (permission?.state === "denied" || previouslyDenied) offerRetry();
+      else void beginVisit(previewEntry);
     }
 
     retry.addEventListener("click", () => { void beginVisit(); });
     window.addEventListener("pagehide", () => {
       root.setAttribute("data-awaiting-location", "");
+      gate.hidden = true;
       departure.abort();
     });
     window.addEventListener("pageshow", event => {
@@ -169,7 +210,7 @@ import Layout from "@/layouts/Layout.astro";
       const button = quiz.querySelector("button")!;
       if (button.disabled) return;
       button.disabled = true;
-      status.textContent = ready ? "Checking…" : "Waiting for location…";
+      status.textContent = "Checking…";
       if (permission?.state === "denied") {
         button.disabled = false;
         returnToAbout();
@@ -223,6 +264,13 @@ import Layout from "@/layouts/Layout.astro";
 </Layout>
 
 <style>
+  #location-retry:not([hidden]) {
+    min-height: 100svh; display: grid; place-content: center; justify-items: center;
+    gap: 1rem; padding: 1.5rem; background: white; color: #171717; text-align: center;
+  }
+  #settings-retry { max-width: 26rem; }
+  #settings-retry button { margin-top: 1rem; color: inherit; border-color: currentColor; }
+  #location-retry a { color: inherit; text-decoration: underline; }
   .personal {
     min-height: 55vh;
     min-height: 55svh;
