@@ -4,42 +4,41 @@ import Layout from "@/layouts/Layout.astro";
 
 <Layout title="Personal | Mranmay Shetty" description="A question and a place to leave me a message." awaitLocation>
   <section class="shell personal" aria-label="Personal">
-    <div id="personal-entry">
-      <noscript><p>Enable JavaScript to open Personal, or <a href="/#about">return to About</a>.</p></noscript>
-    </div>
-    <form id="quiz" hidden>
-      <h1><label for="answer">Favorite Italian Brainrot?</label></h1>
-      <input type="text" id="answer" required maxlength="120" autocapitalize="none" autocomplete="off" spellcheck="false" />
-      <p id="direct-entry" hidden>Submitting shares one location reading with the site owner.</p>
-      <button type="submit" class="button quiet">Submit</button>
-    </form>
-    <form id="note" hidden>
-      <h1><label for="message">Leave me a message</label></h1>
-      <textarea id="message" rows="6" maxlength="2000" required></textarea>
-      <button type="submit" class="button quiet">Send message</button>
-    </form>
-    <p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
-    <div id="recovery" hidden>
-      <button id="retry" type="button" class="button quiet">Try again</button>
-      <a href="/#about">Back to About</a>
-    </div>
+    <template id="personal-content">
+      <form id="quiz" hidden>
+        <h1><label for="answer">Favorite Italian Brainrot?</label></h1>
+        <input type="text" id="answer" required maxlength="120" autocapitalize="none" autocomplete="off" spellcheck="false" />
+        <p id="direct-entry" hidden>Submitting shares one location reading with the site owner.</p>
+        <button type="submit" class="button quiet">Submit</button>
+      </form>
+      <form id="note" hidden>
+        <h1><label for="message">Leave me a message</label></h1>
+        <textarea id="message" rows="6" maxlength="2000" required></textarea>
+        <button type="submit" class="button quiet">Send message</button>
+      </form>
+      <p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
+      <div id="recovery" hidden>
+        <button id="retry" type="button" class="button quiet">Try again</button>
+        <a href="/#about">Back to About</a>
+      </div>
+    </template>
   </section>
   <script>
-    import { about, postPersonal, requestPersonalPosition, savePersonalPosition, takePersonalEntry } from "@/components/personal-access";
+    import { about, postPersonal, requestPersonalPosition, savePersonalPosition } from "@/components/personal-access";
 
-    const quiz = document.querySelector<HTMLFormElement>("#quiz")!;
-    const answer = document.querySelector<HTMLInputElement>("#answer")!;
-    const note = document.querySelector<HTMLFormElement>("#note")!;
-    const message = document.querySelector<HTMLTextAreaElement>("#message")!;
-    const status = document.querySelector<HTMLElement>("#status")!;
-    const recovery = document.querySelector<HTMLElement>("#recovery")!;
-    const retry = document.querySelector<HTMLButtonElement>("#retry")!;
-    const directEntry = document.querySelector<HTMLElement>("#direct-entry")!;
+    const template = document.querySelector<HTMLTemplateElement>("#personal-content")!;
+    const quiz = template.content.querySelector<HTMLFormElement>("#quiz")!;
+    const answer = template.content.querySelector<HTMLInputElement>("#answer")!;
+    const note = template.content.querySelector<HTMLFormElement>("#note")!;
+    const message = template.content.querySelector<HTMLTextAreaElement>("#message")!;
+    const status = template.content.querySelector<HTMLElement>("#status")!;
+    const recovery = template.content.querySelector<HTMLElement>("#recovery")!;
+    const retry = template.content.querySelector<HTMLButtonElement>("#retry")!;
+    const directEntry = template.content.querySelector<HTMLElement>("#direct-entry")!;
     const fromSite = !!document.referrer && new URL(document.referrer).origin === location.origin;
     const root = document.documentElement;
     let departure = new AbortController();
-    const entry = takePersonalEntry();
-    const token: string = entry ?? history.state?.personalVisit ?? crypto.randomUUID();
+    const token: string = history.state?.personalVisit ?? crypto.randomUUID();
     let ready = false;
     let directFix: GeolocationPosition | undefined;
     let preparing: Promise<boolean> | undefined;
@@ -47,6 +46,7 @@ import Layout from "@/layouts/Layout.astro";
 
     function showQuiz() {
       if (root.hasAttribute("data-awaiting-location")) {
+        if (template.isConnected) template.replaceWith(template.content);
         root.removeAttribute("data-awaiting-location");
         document.dispatchEvent(new Event("personal:opened"));
       }
@@ -64,6 +64,8 @@ import Layout from "@/layouts/Layout.astro";
     }
 
     function returnToAbout() {
+      if (departure.signal.aborted) return;
+      root.setAttribute("data-awaiting-location", "");
       departure.abort();
       location.replace(about);
     }
@@ -91,7 +93,7 @@ import Layout from "@/layouts/Layout.astro";
       } catch (error) {
         if (signal.aborted) return false;
         const code = (error as GeolocationPositionError)?.code;
-        if (code === 1) returnToAbout();
+        if (code === 1 || root.hasAttribute("data-awaiting-location")) returnToAbout();
         else showProblem(code === 2 || code === 3
           ? "Your device couldn’t get a location. Check that location services are on, then try again."
           : "Couldn’t connect to the personal inbox. Try again.");
@@ -114,48 +116,50 @@ import Layout from "@/layouts/Layout.astro";
       return preparing;
     }
 
-    async function enter() {
-      if (window.top !== window.self || !navigator.geolocation) {
-        status.textContent = "Open Personal in a browser with location access.";
-        recovery.hidden = false;
-        retry.hidden = true;
-        return;
-      }
+    async function observePermission() {
       try {
         permission = await navigator.permissions?.query({ name: "geolocation" });
-      } catch { /* Geolocation also works in browsers without permission queries. */ }
-      if (departure.signal.aborted) return;
-      permission?.addEventListener("change", () => {
+      } catch { /* The native location request also works without a permission query. */ }
+      if (!permission || departure.signal.aborted) return;
+      function onChange() {
         if (departure.signal.aborted) return;
         if (permission?.state === "denied") returnToAbout();
-        else if (fromSite && permission?.state === "granted" && preparing) showQuiz();
-      });
-      if (permission?.state === "denied") { returnToAbout(); return; }
-
-      if (entry || (history.state?.personalVisit === token && permission?.state === "granted")) {
-        ready = true;
-        history.replaceState({ ...history.state, personalVisit: token }, "");
-        showQuiz();
-      } else if (!fromSite && permission?.state === "granted") {
-        // Bookmarks with existing permission only record a new reading on submit.
-        showQuiz();
-        directEntry.hidden = false;
-      } else {
-        await beginVisit(!fromSite && !history.state?.personalVisit);
+        else if (permission?.state === "granted" && fromSite && preparing) showQuiz();
       }
+      permission.addEventListener("change", onChange);
+      onChange();
     }
 
-    retry.addEventListener("click", () => { void beginVisit(!fromSite && quiz.hidden); });
-    window.addEventListener("pagehide", () => departure.abort());
+    function enter() {
+      if (departure.signal.aborted) return;
+      if (window.top !== window.self || !navigator.geolocation) {
+        returnToAbout();
+        return;
+      }
+      // Every new document requests permission, independently of earlier visits.
+      void beginVisit(!fromSite && !history.state?.personalVisit);
+      void observePermission();
+    }
+
+    retry.addEventListener("click", () => { void beginVisit(); });
+    window.addEventListener("pagehide", () => {
+      root.setAttribute("data-awaiting-location", "");
+      departure.abort();
+    });
     window.addEventListener("pageshow", event => {
       if (!event.persisted) return;
-      if (ready && permission?.state === "granted") departure = new AbortController();
-      else location.reload();
+      if (ready && permission?.state === "granted") {
+        departure = new AbortController();
+        root.removeAttribute("data-awaiting-location");
+      } else {
+        location.reload();
+      }
     });
     function onVisible() {
       if (document.hidden) return;
       document.removeEventListener("visibilitychange", onVisible);
-      void enter();
+      // Give the destination a white paint before displaying the browser prompt.
+      requestAnimationFrame(() => requestAnimationFrame(enter));
     }
     document.addEventListener("visibilitychange", onVisible);
     onVisible();
@@ -238,7 +242,6 @@ import Layout from "@/layouts/Layout.astro";
     border-radius: 3px; font: inherit;
   }
   textarea { resize: vertical; }
-  #personal-entry { max-width: 28rem; text-align: center; }
   #status { max-width: 28rem; text-align: center; }
   #recovery:not([hidden]) { display: flex; gap: 1rem; align-items: center; margin-top: 1rem; }
   #recovery a { text-decoration: underline; }
