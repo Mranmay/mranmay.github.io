@@ -72,6 +72,66 @@ const current = Astro.url.pathname.split("/")[1];
     </svg>
   </button>
 </div>
+<p class="shell personal-nav-status" role="status" aria-live="polite"></p>
+
+<script>
+  import { about, personalEntryKey, requestPersonalPosition, savePersonalPosition } from "./personal-access";
+
+  const link = document.querySelector<HTMLAnchorElement>('.masthead nav a[href="/personal/"]')!;
+  const feedback = document.querySelector<HTMLElement>(".personal-nav-status")!;
+  let pending: AbortController | undefined;
+  let token: string | undefined;
+  window.addEventListener("pagehide", () => {
+    pending?.abort();
+    pending = undefined;
+    token = undefined;
+    feedback.textContent = "";
+  });
+
+  link.addEventListener("click", async event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || window.top !== window.self || !navigator.geolocation) return;
+    event.preventDefault();
+    if (pending) return;
+    const attempt = new AbortController();
+    pending = attempt;
+    feedback.textContent = "Opening Personal shares one location reading with the site owner.";
+    try {
+      // Start in the original tap, before any permission query or navigation.
+      const fix = await requestPersonalPosition();
+      if (attempt.signal.aborted) return;
+      token ??= crypto.randomUUID();
+      await savePersonalPosition(token, fix);
+      if (attempt.signal.aborted) return;
+      const receipt = { token, at: Date.now() };
+      try {
+        sessionStorage.setItem(personalEntryKey, JSON.stringify(receipt));
+      } catch {
+        // Storage-disabled browsers can carry the same receipt in the destination history entry.
+        history.pushState({ personalEntry: receipt }, "", link.href);
+        location.reload();
+        return;
+      }
+      location.assign(link.href);
+    } catch (error) {
+      if (attempt.signal.aborted) return;
+      pending = undefined;
+      const code = (error as GeolocationPositionError)?.code;
+      if (code === 1) {
+        token = undefined;
+        feedback.textContent = "Location was declined. If your browser remembers that choice, set Location to Ask in this site’s settings.";
+        location.assign(about);
+      } else {
+        feedback.textContent = code === 2 || code === 3
+          ? "Your device couldn’t get a location. Tap Personal to try again."
+          : "Couldn’t connect to the personal inbox. Tap Personal to try again.";
+      }
+    }
+  });
+</script>
+<style>
+  .personal-nav-status:not(:empty) { padding-block: .5rem; }
+</style>
 
 {
   !current && (
