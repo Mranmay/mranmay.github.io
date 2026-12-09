@@ -17,7 +17,8 @@ const { title = SITE_TITLE, description = SITE_DESCRIPTION, awaitLocation = fals
             color-scheme: only light;
             forced-color-adjust: none;
           }
-          html[data-awaiting-location] body { display: none !important; }
+          html[data-awaiting-location] body { background: white !important; }
+          html[data-awaiting-location] body > :not(#location-retry) { display: none !important; }
         </style>
         <noscript><meta http-equiv="refresh" content="0;url=/#about" /></noscript>
       </>
@@ -31,6 +32,7 @@ const { title = SITE_TITLE, description = SITE_DESCRIPTION, awaitLocation = fals
     <BaseHead title={title} description={description} />
   </head>
   <body>
+    <slot name="location-retry" />
     <script is:inline>
       (() => {
         const viewport = window.visualViewport;
