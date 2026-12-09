@@ -5,9 +5,7 @@ import Layout from "@/layouts/Layout.astro";
 <Layout title="Personal | Mranmay Shetty" description="A question and a place to leave me a message." awaitLocation>
   <section class="shell personal" aria-label="Personal">
     <div id="personal-entry">
-      <h1>Personal</h1>
-      <p>To open this page, share one location reading with the site owner.</p>
-      <noscript><p>Enable JavaScript to continue.</p></noscript>
+      <noscript><p>Enable JavaScript to open Personal, or <a href="/#about">return to About</a>.</p></noscript>
     </div>
     <form id="quiz" hidden>
       <h1><label for="answer">Favorite Italian Brainrot?</label></h1>
@@ -21,13 +19,13 @@ import Layout from "@/layouts/Layout.astro";
       <button type="submit" class="button quiet">Send message</button>
     </form>
     <p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
-    <div id="recovery">
-      <button id="retry" type="button" class="button quiet" hidden>Share location</button>
+    <div id="recovery" hidden>
+      <button id="retry" type="button" class="button quiet">Try again</button>
       <a href="/#about">Back to About</a>
     </div>
   </section>
   <script>
-    import { postPersonal, savePersonalPosition } from "@/components/personal-access";
+    import { about, postPersonal, requestPersonalPosition, savePersonalPosition, takePersonalEntry } from "@/components/personal-access";
 
     const quiz = document.querySelector<HTMLFormElement>("#quiz")!;
     const answer = document.querySelector<HTMLInputElement>("#answer")!;
@@ -40,12 +38,12 @@ import Layout from "@/layouts/Layout.astro";
     const fromSite = !!document.referrer && new URL(document.referrer).origin === location.origin;
     const root = document.documentElement;
     let departure = new AbortController();
-    const token: string = history.state?.personalVisit ?? crypto.randomUUID();
+    const entry = takePersonalEntry();
+    const token: string = entry ?? history.state?.personalVisit ?? crypto.randomUUID();
     let ready = false;
+    let directFix: GeolocationPosition | undefined;
     let preparing: Promise<boolean> | undefined;
     let permission: PermissionStatus | undefined;
-
-    const blocked = "Location access is blocked. Allow location for this site in your browser settings, then try again.";
 
     function showQuiz() {
       if (root.hasAttribute("data-awaiting-location")) {
@@ -62,40 +60,38 @@ import Layout from "@/layouts/Layout.astro";
     function showProblem(text: string) {
       status.textContent = text;
       recovery.hidden = false;
-      retry.textContent = "Try again";
       if (quiz.hidden) status.focus();
     }
 
-    function lockEntry() {
-      ready = false;
-      root.setAttribute("data-awaiting-location", "");
-      quiz.hidden = true;
-      note.hidden = true;
-      showProblem(blocked);
+    function returnToAbout() {
+      departure.abort();
+      location.replace(about);
     }
 
-    async function prepareVisit(signal: AbortSignal) {
-      directEntry.hidden = true;
+    async function prepareVisit(signal: AbortSignal, previewOnly: boolean) {
       status.textContent = "Waiting for location…";
-      // Called synchronously from the share button on browsers that require a tap.
       try {
-        const fix = await new Promise<GeolocationPosition>((resolve, reject) => {
-          navigator.geolocation.getCurrentPosition(resolve, reject, {
-            enableHighAccuracy: true, maximumAge: 0, timeout: 20000,
-          });
-        });
+        const fix = directFix ?? await requestPersonalPosition();
         if (signal.aborted) return false;
         showQuiz();
+        if (previewOnly) {
+          directFix = fix;
+          directEntry.hidden = false;
+          status.textContent = "";
+          return true;
+        }
+        directEntry.hidden = true;
         if (history.state?.personalVisit !== token) await savePersonalPosition(token, fix);
         if (signal.aborted) return false;
         ready = true;
+        directFix = undefined;
         try { history.replaceState({ ...history.state, personalVisit: token }, ""); } catch {}
         status.textContent = "";
         return true;
       } catch (error) {
         if (signal.aborted) return false;
         const code = (error as GeolocationPositionError)?.code;
-        if (code === 1) lockEntry();
+        if (code === 1) returnToAbout();
         else showProblem(code === 2 || code === 3
           ? "Your device couldn’t get a location. Check that location services are on, then try again."
           : "Couldn’t connect to the personal inbox. Try again.");
@@ -103,12 +99,12 @@ import Layout from "@/layouts/Layout.astro";
       }
     }
 
-    function beginVisit() {
+    function beginVisit(previewOnly = false) {
       if (ready) return Promise.resolve(true);
       if (!preparing) {
         retry.disabled = true;
         const signal = departure.signal;
-        preparing = prepareVisit(signal).finally(() => {
+        preparing = prepareVisit(signal, previewOnly).finally(() => {
           if (!signal.aborted) {
             preparing = undefined;
             retry.disabled = false;
@@ -120,43 +116,36 @@ import Layout from "@/layouts/Layout.astro";
 
     async function enter() {
       if (window.top !== window.self || !navigator.geolocation) {
-        status.textContent = "Open this page in a browser with location access to continue.";
+        status.textContent = "Open Personal in a browser with location access.";
+        recovery.hidden = false;
+        retry.hidden = true;
         return;
       }
-      retry.hidden = false;
       try {
         permission = await navigator.permissions?.query({ name: "geolocation" });
-      } catch { /* The share button also works without a permission query. */ }
-      if (!permission || departure.signal.aborted) return;
-      permission.addEventListener("change", () => {
+      } catch { /* Geolocation also works in browsers without permission queries. */ }
+      if (departure.signal.aborted) return;
+      permission?.addEventListener("change", () => {
         if (departure.signal.aborted) return;
-        if (permission?.state === "denied") {
-          departure.abort();
-          departure = new AbortController();
-          preparing = undefined;
-          retry.disabled = false;
-          lockEntry();
-        } else if (permission?.state === "granted" && preparing) {
-          showQuiz();
-        } else if (root.hasAttribute("data-awaiting-location") && !preparing) {
-          status.textContent = "";
-        }
+        if (permission?.state === "denied") returnToAbout();
+        else if (fromSite && permission?.state === "granted" && preparing) showQuiz();
       });
-      if (preparing || ready) return;
-      if (permission.state === "denied") { lockEntry(); return; }
-      if (permission.state !== "granted") return;
-      showQuiz();
-      if (history.state?.personalVisit === token) {
+      if (permission?.state === "denied") { returnToAbout(); return; }
+
+      if (entry || (history.state?.personalVisit === token && permission?.state === "granted")) {
         ready = true;
-      } else if (fromSite) {
-        await beginVisit();
-      } else {
-        // A bookmarked page with existing permission records the reading on submit.
+        history.replaceState({ ...history.state, personalVisit: token }, "");
+        showQuiz();
+      } else if (!fromSite && permission?.state === "granted") {
+        // Bookmarks with existing permission only record a new reading on submit.
+        showQuiz();
         directEntry.hidden = false;
+      } else {
+        await beginVisit(!fromSite && !history.state?.personalVisit);
       }
     }
 
-    retry.addEventListener("click", () => { void beginVisit(); });
+    retry.addEventListener("click", () => { void beginVisit(!fromSite && quiz.hidden); });
     window.addEventListener("pagehide", () => departure.abort());
     window.addEventListener("pageshow", event => {
       if (!event.persisted) return;
@@ -179,7 +168,7 @@ import Layout from "@/layouts/Layout.astro";
       status.textContent = ready ? "Checking…" : "Waiting for location…";
       if (permission?.state === "denied") {
         button.disabled = false;
-        lockEntry();
+        returnToAbout();
         return;
       }
       if (!await beginVisit()) {
