@@ -20,26 +20,25 @@ import volumeUrl from "@/data/microns-volume.json?url";
       <canvas class="volume-activity"></canvas>
     </span>
   </button>
-  <button
-    type="button"
-    class="playback"
-    aria-label="Pause animation"
-    title="Pause animation"
-    hidden
-  >
-    <svg
-      viewBox="0 0 18 18"
-      width="15"
-      height="15"
-      fill="currentColor"
-      aria-hidden="true"
+  <div class="field-controls">
+    <span class="gesture-hint" aria-hidden="true">
+      <span class="field-credit">MICrONS · Mouse visual cortex</span>
+      <span class="mouse-hint">Drag to rotate · Click to stimulate</span>
+      <span class="touch-hint">Swipe across to rotate · Tap to stimulate</span>
+    </span>
+    <button
+      type="button"
+      class="playback"
+      aria-label="Pause animation"
+      title="Pause animation"
+      hidden
     >
-      <path
-        class="pause-icon"
-        d="M4.5 3.5H7.5V14.5H4.5ZM10.5 3.5H13.5V14.5H10.5Z"></path>
-      <path class="play-icon" d="M5 3L14 9L5 15Z"></path>
-    </svg>
-  </button>
+      <svg viewBox="0 0 18 18" width="15" height="15" fill="currentColor" aria-hidden="true">
+        <path class="pause-icon" d="M4.5 3.5H7.5V14.5H4.5ZM10.5 3.5H13.5V14.5H10.5Z"></path>
+        <path class="play-icon" d="M5 3L14 9L5 15Z"></path>
+      </svg>
+    </button>
+  </div>
 </figure>
 <script>
   import type { activateNeuron } from "./neuron-activity";
@@ -120,7 +119,10 @@ import volumeUrl from "@/data/microns-volume.json?url";
       if (!moved && e.pointerType === "touch" && Math.abs(dy) > Math.abs(dx)) {
         moved = true; down = undefined; return;
       }
-      if (!moved) trigger.setPointerCapture(e.pointerId);
+      if (!moved) {
+        trigger.setPointerCapture(e.pointerId);
+        figure.classList.add("has-interacted");
+      }
       moved = rotated = true;
       yaw = down.yaw + dx * 0.007;
       pitch = Math.max(-0.95, Math.min(0.95, down.pitch + dy * 0.005));
@@ -136,6 +138,7 @@ import volumeUrl from "@/data/microns-volume.json?url";
       const x = e.detail ? (e.clientX - rect.left) / rect.width : -1;
       const y = e.detail ? (e.clientY - rect.top) / rect.height : -1;
       if (e.detail && (x < 0 || y < 0 || x > 1 || y > 1)) return;
+      figure.classList.add("has-interacted");
       const time = performance.now() / 1000;
       if (scene) scene.tap(x, y, time);
       else {
@@ -242,13 +245,41 @@ import volumeUrl from "@/data/microns-volume.json?url";
   .with-gpu .volume-geometry {
     visibility: visible;
   }
-  .playback {
+  .field-controls {
     position: absolute;
     z-index: 3;
     right: clamp(1rem, 4vw, 3.5rem);
     bottom: clamp(1rem, 3.5vw, 2rem);
+    left: 0.75rem;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.65rem;
+    pointer-events: none;
+  }
+  .gesture-hint {
+    display: grid;
+    text-align: right;
+    color: var(--control-ink);
+    font: 500 0.8125rem/1.4 var(--body);
+    text-shadow: 0 0 4px var(--field-matte), 0 1px 2px var(--field-matte);
+    opacity: 0;
+    user-select: none;
+  }
+  .ready:not(.has-interacted) .gesture-hint { opacity: 1; }
+  .field-credit { font-size: 0.75rem; }
+  .touch-hint { display: none; }
+  @media (pointer: coarse) {
+    .mouse-hint { display: none; }
+    .touch-hint { display: block; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .gesture-hint { transition: opacity 240ms ease-out; }
+  }
+  .playback {
     display: grid;
     place-items: center;
+    flex: none;
     width: 2.75rem;
     height: 2.75rem;
     padding: 0;
@@ -257,6 +288,7 @@ import volumeUrl from "@/data/microns-volume.json?url";
     color: var(--control-ink);
     background: var(--control-bg);
     cursor: pointer;
+    pointer-events: auto;
   }
   .playback:hover,
   .playback:focus-visible {
@@ -264,9 +296,11 @@ import volumeUrl from "@/data/microns-volume.json?url";
     border-color: var(--control-ink);
   }
   @media (max-width: 760px) {
-    .playback {
+    .field-controls {
+      left: 0.5rem;
       right: 0.75rem;
       bottom: 2.5rem;
+      gap: 0.5rem;
     }
   }
   .play-icon,
