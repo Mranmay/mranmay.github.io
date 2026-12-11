@@ -15,8 +15,8 @@
     surface = $("#fallback"),
     markers = $("#markers"),
     evoked = $("#evoked");
-  const ctx = surface.getContext("2d", { alpha: false }),
-    pen = markers.getContext("2d"),
+  let ctx = null;
+  const pen = markers.getContext("2d"),
     pulsePen = evoked.getContext("2d");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let driftTimer = 0,
@@ -25,6 +25,7 @@
     driftX = 0,
     driftY = 0;
   function applyTheme(useLight) {
+    if (light === useLight) return;
     light = useLight;
     root.dataset.theme = light ? "light" : "dark";
     if (!startup) requestDraw();
@@ -37,7 +38,7 @@
     if (e.data.type === "cohort:theme") {
       applyTheme(!!e.data.light);
     }
-    if (e.data.type === "cohort:pause") {
+    if (e.data.type === "cohort:pause" && paused !== !!e.data.paused) {
       paused = !!e.data.paused;
       if (!startup && paused) stopPulse();
       if (!startup) scheduleDrift();
@@ -219,7 +220,7 @@
     if (!signals.length && c.material.emission > 0) c.signals = signalsFor(c);
     return c;
   }
-  const cells = scene.map(unpack),
+  const cells = await window.fieldTissue.mapCells(scene, unpack),
     anchor = info.anchor_index;
   let maxPixels = 1760000;
   let w = 1,
@@ -246,9 +247,8 @@
     needs = true,
     drawReq = 0,
     gpu = null,
-    mode = "software",
     proj = [],
-    nextDrawPending = false;
+    reportedReady = false;
   let partners = new Set(),
     located = [],
     profile;
@@ -345,13 +345,17 @@
     dpr = Math.max(0.56, Math.min(devicePixelRatio || 1, 1.55, Math.sqrt(maxPixels / (w * h))));
     const pw = Math.round(w * dpr),
       ph = Math.round(h * dpr);
-    for (const cnv of [surface, tissue, markers, evoked]) {
+    const canvases = [markers, evoked];
+    if (gpu) canvases.push(tissue);
+    if (ctx) canvases.push(surface);
+    for (const cnv of canvases) {
       if (cnv.width !== pw || cnv.height !== ph) {
         cnv.width = pw;
         cnv.height = ph;
       }
     }
-    for (const c of [ctx, pen, pulsePen]) c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (const c of [pen, pulsePen]) c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
     selectCamera(initial);
     requestDraw();
   }
@@ -376,7 +380,7 @@
   }
   function requestDraw() {
     needs = true;
-    if (!drawReq && !disposed && visible) drawReq = requestAnimationFrame(draw);
+    if (!startup && !drawReq && !disposed && visible) drawReq = requestAnimationFrame(draw);
   }
   function rgb(c, f = 1, a = 1) {
     return "rgba(" + c.map((v) => Math.max(0, Math.min(255, Math.round(v * f)))).join(",") + "," + a + ")";
@@ -581,21 +585,20 @@
       );
       tissue.hidden = false;
       surface.hidden = true;
-      mode = "webgl";
     } else {
+      fallbackDraw();
       tissue.hidden = true;
       surface.hidden = false;
-      fallbackDraw();
-      mode = "software";
     }
     drawMarkers();
-    if (!startup) waves.repaint();
-    root.dataset.rendered = "true";
+    waves.repaint();
+    const mode = gpu ? "webgl" : "software";
     root.dataset.renderer = mode;
+    root.dataset.rendered = "true";
     $("#loading").hidden = true;
-    if (embed && !nextDrawPending) {
+    if (embed && !reportedReady) {
       window.parent.postMessage({ type: "cohort:ready", renderer: mode }, "*");
-      nextDrawPending = true;
+      reportedReady = true;
     }
   }
   function drawMarkers() {
@@ -778,7 +781,7 @@
   $("#reset").onclick = reset;
   let down = null;
   hit.onpointerdown = (e) => {
-    if (!e.isPrimary || e.button !== 0) return;
+    if (!proj.length || !e.isPrimary || e.button !== 0) return;
     down = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw, pitch, drag: false };
     if (!embed || e.pointerType !== "touch") hit.setPointerCapture(e.pointerId);
   };
@@ -853,10 +856,16 @@
     } else requestDraw();
     scheduleDrift();
   });
+  function useSoftware() {
+    gpu = null;
+    ctx = surface.getContext("2d", { alpha: false });
+    if (!ctx) throw new Error("No canvas renderer is available");
+  }
   tissue.addEventListener("webglcontextlost", (e) => {
     e.preventDefault();
-    gpu = null;
-    requestDraw();
+    if (!gpu || disposed) return;
+    useSoftware();
+    resize();
   });
   window.addEventListener("pagehide", (e) => {
     if (e.persisted) return;
@@ -870,7 +879,6 @@
   resize(true);
   focus(firstCell, requestedIndex >= 0);
   new ResizeObserver(() => resize()).observe(stage);
-  startup = false;
   // The hero needs only the rendering and activation code. Load scientific controls on the explorer route.
   if (!embed)
     initializeInspector().catch((error) => {
@@ -880,7 +888,7 @@
         placeholder.textContent = "The inspection controls could not be loaded. Reload to try again.";
     });
   async function initializeInspector() {
-    if (!window.cohortInspector) await import("./inspector.js");
+    if (!window.cohortInspector) await import("./inspector.js?v=2");
     if (!window.cohortCircuit || !window.FieldOrientation || !window.cohortEM) {
       await Promise.all([import("./circuit.js"), import("./orientation.js"), import("./em.js")]);
     }
@@ -921,24 +929,31 @@
       requestDraw();
     }
     window.addEventListener("cohort:tab", (event) => displayTab(event.detail.key));
-    const initialTab = params.get("inspect");
-    window.cohortInspector.open(["connections", "orientation", "em"].includes(initialTab) ? initialTab : "connections");
     displayTab(window.cohortInspector.active);
   }
   if (!location.hash.includes("software")) {
-    const ready = await window.fieldTissue.initNeuronGL(tissue, cells);
-    if (ready && !disposed) {
-      gpu = ready;
-      nextDrawPending = false;
+    try {
+      gpu = await window.fieldTissue.initNeuronGL(tissue, cells);
+    } catch (error) {
+      console.warn("WebGL initialization failed", error);
+    }
+    if (disposed) {
+      gpu?.dispose();
+      return;
+    }
+    if (gpu) {
       const gl = tissue.getContext("webgl2"),
         ext = gl.getExtension("WEBGL_debug_renderer_info");
       const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "";
       if (/swiftshader|llvmpipe|softpipe|software rasterizer/i.test(renderer)) maxPixels = 540000;
-      resize();
-      scheduleDrift();
-      reduced.addEventListener("change", scheduleDrift);
     }
   }
+  // A pending WebGL initialization is not a software-only device.
+  if (!gpu) useSoftware();
+  startup = false;
+  resize();
+  scheduleDrift();
+  reduced.addEventListener("change", scheduleDrift);
 })().catch((err) => {
   document.querySelector("#loading").hidden = false;
   document.querySelector("#loading").textContent =

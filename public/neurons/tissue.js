@@ -649,8 +649,8 @@ void main(){
       }
       return program2;
     }
-    const program = await link(vertexSource, fragmentSource);
-    if (!program) return null;
+    // The GPU can compile both programs while the CPU prepares the neuron geometry.
+    const programs = Promise.all([link(vertexSource, fragmentSource), link(opticalVertex, opticalFragment)]);
     const sorted = cells.slice().sort((a, b) => a.soma.z - b.soma.z);
     const cellIndices = new Map(cells.map((c, i) => [c.id, i]));
     let currentCell = 0;
@@ -738,9 +738,16 @@ void main(){
         }
       }
     });
+    const [program, opticalProgram] = await programs;
+    if (!program || gl.isContextLost()) {
+      gl.deleteProgram(program);
+      gl.deleteProgram(opticalProgram);
+      return null;
+    }
     const corners = gl.createBuffer();
     if (!corners) {
       gl.deleteProgram(program);
+      gl.deleteProgram(opticalProgram);
       return null;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, corners);
@@ -794,7 +801,6 @@ void main(){
     const lightCount = luminousFibers.length / 11;
     const clouds = glowSites.length ? upload(glowSites) : null;
     const cloudCount = glowSites.length / 11;
-    const opticalProgram = await link(opticalVertex, opticalFragment);
     const optics = opticalProgram ? tissueOptics(gl, corners, opticalProgram) : null;
     let lastFrame = null;
     function dispose() {
@@ -1480,6 +1486,6 @@ void main(){
 
   // Initialization
   Object.assign(window, {
-    fieldTissue: { initNeuronGL, cellMaterial, createActivation, setFocalArbor: () => {} },
+    fieldTissue: { initNeuronGL, cellMaterial, createActivation, mapCells, setFocalArbor: () => {} },
   });
 })();
