@@ -3,7 +3,7 @@
     class="neuron-frame"
     src="/neurons/#embed"
     title="Neuron field. Drag to rotate, tap a neuron or branch to stimulate it, or focus the field and press Enter."
-    loading="lazy"
+    loading="eager"
   ></iframe>
   <noscript><span class="fallback-art" aria-hidden="true"></span></noscript>
   <div class="field-controls">
@@ -67,6 +67,9 @@
 
     function ready() {
       figure.classList.add("ready");
+      // The parent can send a command before the new frame installs its listeners.
+      lastLight = undefined;
+      lastPaused = undefined;
       sync();
     }
     window.addEventListener("message", event => {
@@ -141,6 +144,9 @@
     );
   }
   .playback[hidden] { display: none; }
+  @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+    .playback[hidden] { display: grid; visibility: hidden; }
+  }
   .field-controls {
     position: absolute;
     z-index: 3;

@@ -1,16 +1,8 @@
 (() => {
   "use strict";
   const root = document.documentElement;
+  if (root.hasAttribute("data-embed") || window.cohortInspector) return;
   const toggle = document.getElementById("inspector-toggle");
-  const template = document.getElementById("inspector-template");
-  if (root.hasAttribute("data-embed") || location.hash.includes("embed")) {
-    root.setAttribute("data-embed", "");
-    toggle.remove();
-    template.remove();
-    return;
-  }
-  document.getElementById("workbench").prepend(template.content.cloneNode(true));
-  template.remove();
   const inspector = document.getElementById("inspector");
   const grow = document.getElementById("inspector-grow");
   const closeButton = document.getElementById("inspector-close");
@@ -26,7 +18,7 @@
     window.dispatchEvent(new CustomEvent("cohort:themechange", { detail: { light } }));
   }
   setTheme(root.dataset.theme === "light");
-  themeButton.hidden = false;
+  themeButton.disabled = false;
   themeButton.addEventListener("click", () => {
     setTheme(root.dataset.theme !== "light");
     try { localStorage.setItem("theme", root.dataset.theme); } catch {}
@@ -36,8 +28,8 @@
       setTheme(event.newValue === "light");
     }
   });
-  let active = null;
-  let last = "connections";
+  let active = tabs.find((tab) => tab.getAttribute("aria-selected") === "true").dataset.section;
+  let last = active;
   function announce(key) {
     document.dispatchEvent(new CustomEvent("cohort:tab", { bubbles: true, detail: { key } }));
   }
@@ -146,5 +138,5 @@
       return active;
     },
   });
-  announce(null);
+  announce(active);
 })();
