@@ -6,7 +6,7 @@ import volumeUrl from "@/data/microns-volume.json?url";
   class="specimen"
   data-neuron
   data-volume={volumeUrl}
-  aria-label="Interactive MICrONS mouse visual cortex reconstruction"
+  aria-label="Simplified MICrONS neuron reconstructions with simulated activity"
 >
   <button
     type="button"
@@ -22,7 +22,6 @@ import volumeUrl from "@/data/microns-volume.json?url";
   </button>
   <div class="field-controls">
     <span class="gesture-hint" aria-hidden="true">
-      <span class="field-credit">MICrONS · Mouse visual cortex</span>
       <span class="mouse-hint">Drag to rotate · Click to stimulate</span>
       <span class="touch-hint">Swipe across to rotate · Tap to stimulate</span>
     </span>
@@ -267,7 +266,6 @@ import volumeUrl from "@/data/microns-volume.json?url";
     user-select: none;
   }
   .ready:not(.has-interacted) .gesture-hint { opacity: 1; }
-  .field-credit { font-size: 0.75rem; }
   .touch-hint { display: none; }
   @media (pointer: coarse) {
     .mouse-hint { display: none; }
