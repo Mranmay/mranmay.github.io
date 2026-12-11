@@ -145,7 +145,8 @@
   }
   .playback[hidden] { display: none; }
   @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
-    .playback[hidden] { display: grid; visibility: hidden; }
+    /* Reserve the control's space even under the site's global [hidden] rule. */
+    .playback[hidden] { display: grid !important; visibility: hidden; }
   }
   .field-controls {
     position: absolute;
