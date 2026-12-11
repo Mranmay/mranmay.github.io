@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Neuron explorer · Mranmay Shetty</title>
+    <script>
+      if (location.hash.includes("embed")) {
+        document.documentElement.setAttribute("data-embed", "");
+      } else {
+        try {
+          document.documentElement.dataset.theme = localStorage.getItem("theme") === "light" ? "light" : "dark";
+        } catch {}
+      }
+    </script>
+    <link rel="stylesheet" href="./field.css" />
+    <meta name="cohort-data" content="./cohort-34490a4689d6.bin" />
+  </head>
+  <body>
+    <header class="portfolio-bar">
+      <div class="page-identity">
+        <a class="wordmark" href="/" aria-label="Mranmay Shetty, home">
+          <svg viewBox="0 0 32 32" width="32" height="32" fill="none" aria-hidden="true">
+            <g stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 23 11 17 16 17 20 11 27 6 M10 17 8 10 4 7 M16 17 20 23 26 26 M19 12 17 6 M20 23 20 28" />
+              <circle cx="16" cy="17" r="2.3" fill="currentColor" />
+            </g>
+          </svg>
+          <span>Mranmay Shetty</span>
+        </a>
+        <h1>Neuron explorer</h1>
+      </div>
+      <nav aria-label="Portfolio">
+        <a class="portfolio-link" href="/" aria-label="Back to portfolio"><span>Back to </span>portfolio</a>
+        <button id="theme-toggle" type="button" aria-label="Toggle light theme" aria-pressed="false" title="Toggle light theme" hidden>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <g class="sun"><circle cx="12" cy="12" r="4" /><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M20 4l-2 2M6 18l-2 2" /></g>
+            <path class="moon" d="M20 15A8.5 8.5 0 0 1 9 4a8.5 8.5 0 1 0 11 11Z" />
+          </svg>
+        </button>
+      </nav>
+    </header>
+    <div id="workbench">
+      <main id="stage" aria-label="Interactive neuron field">
+        <canvas id="fallback" aria-hidden="true"></canvas>
+        <canvas id="tissue" aria-hidden="true"></canvas>
+        <canvas id="scene" tabindex="0" aria-label="Neuron field. Drag or use the arrow keys to rotate. Select a neuron to make it glow, or choose one from the list."></canvas>
+        <canvas id="markers" aria-hidden="true"></canvas>
+        <canvas id="evoked" aria-hidden="true"></canvas>
+        <div id="loading" class="error" role="status">Loading the neurons…</div>
+        <div class="field-tools">
+          <div class="toolbar">
+            <label class="cell-picker"><span>Choose a neuron</span><select id="cells"></select></label>
+            <button id="pulse" type="button" class="primary" aria-label="Send a pulse" title="Show a simulated signal traveling from the selected neuron"><span>Send a pulse</span><span class="short-label" aria-hidden="true">Pulse</span></button>
+            <details class="controls">
+              <summary aria-label="View options"><span>View options</span><span class="short-label" aria-hidden="true">Options</span></summary>
+              <div class="toolset">
+                <button id="mobilePulse" type="button">Send a pulse</button>
+                <button id="marks" type="button" aria-pressed="false">Mark synapse locations</button>
+                <button id="solo" type="button" aria-pressed="false">Show only this neuron</button>
+                <button id="reset" type="button">Reset view</button>
+              </div>
+            </details>
+            <button type="button" id="inspector-toggle" aria-label="Show cell details" aria-controls="inspector" aria-expanded="false">Cell details</button>
+          </div>
+        </div>
+        <footer class="field-footer">
+          <div class="field-caption">
+            <p class="field-hint">Select a neuron to make it glow. Drag to rotate.</p>
+            <div class="stats">
+              <strong id="identity"></strong><span id="detail"></span>
+            </div>
+            <small id="pulseNote" role="status"></small>
+          </div>
+          <div class="scale">
+            <div class="ruler">50 µm<i id="ruler"></i></div>
+            <span id="recording-missing" class="recording-missing" hidden>No matched recording</span>
+            <div id="curvebox" class="curve">
+              <div><b title="Mean recorded response in 16 directions, relative to this cell’s peak.">Response by direction</b><span id="pref"></span></div>
+              <svg role="img" aria-label="Recorded direction response curve" viewBox="0 0 128 40">
+                <line x1="2" x2="126" y1="36" y2="36" /><line x1="2" x2="2" y1="3" y2="36" />
+                <line x1="64" x2="64" y1="33" y2="36" /><path id="curve" />
+              </svg>
+            </div>
+          </div>
+        </footer>
+      </main>
+    </div>
+    <template id="inspector-template">
+      <aside id="inspector" class="inspector" aria-labelledby="inspector-identity" hidden>
+        <div class="inspector-heading">
+          <div class="context-row">
+            <p class="cohort-label">Mouse visual cortex · 150 neurons</p>
+            <div class="inspector-actions">
+              <button type="button" id="inspector-grow" class="icon-button" aria-label="Enlarge cell details" title="Enlarge cell details" aria-pressed="false">
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M12 3h5v5M17 3l-6 6M8 17H3v-5m0 5 6-6" /></svg>
+              </button>
+              <button type="button" id="inspector-close" class="icon-button" aria-label="Hide cell details" title="Hide cell details">
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" /></svg>
+              </button>
+            </div>
+          </div>
+          <h2 id="inspector-identity">Selected neuron</h2>
+          <p id="inspector-type"></p>
+          <p class="start-hint">Start with this cell, or choose another in the 3D view.</p>
+        </div>
+        <div class="inspector-tabs" role="tablist" aria-label="What to explore">
+          <button type="button" id="tab-connections" role="tab" data-section="connections" aria-controls="inspector-connections" aria-selected="true">Connections</button>
+          <button type="button" id="tab-orientation" role="tab" data-section="orientation" aria-controls="inspector-orientation" aria-selected="false" tabindex="-1">Visual response</button>
+          <button type="button" id="tab-em" role="tab" data-section="em" aria-controls="inspector-em" aria-selected="false" tabindex="-1">Microscope</button>
+        </div>
+        <section id="inspector-connections" class="inspector-panel" role="tabpanel" aria-labelledby="tab-connections" tabindex="0">
+          <div id="connection-tools"></div>
+        </section>
+        <section id="inspector-orientation" class="inspector-panel" role="tabpanel" aria-labelledby="tab-orientation" tabindex="0" hidden>
+          <div id="orientation-tools"></div>
+        </section>
+        <section id="inspector-em" class="inspector-panel" role="tabpanel" aria-labelledby="tab-em" tabindex="0" hidden>
+          <div id="em-tools"></div>
+        </section>
+        <p class="inspector-credit">Data from the <a href="https://tutorial.microns-explorer.org/static-repositories.html" target="_blank" rel="noopener noreferrer">MICrONS Consortium</a></p>
+      </aside>
+    </template>
+    <script>
+      if (!location.hash.includes("embed")) {
+        for (const sheet of ["circuit", "orientation", "em"]) {
+          const link = document.createElement("link");
+          link.rel = "stylesheet";
+          link.href = "./" + sheet + ".css";
+          document.head.append(link);
+        }
+      }
+    </script>
+    <script defer src="./tissue.js"></script>
+    <script defer src="./decode-membrane.js"></script>
+    <script defer src="./field-pick.js"></script>
+    <script defer src="./scene.js"></script>
+  </body>
+</html>
