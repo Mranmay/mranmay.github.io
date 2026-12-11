@@ -1,0 +1,72 @@
+.cohort-em {
+  margin: 0;
+  color: inherit;
+}
+.cohort-em figure {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0;
+  max-width: 32rem;
+}
+.cohort-em [hidden] {
+  display: none;
+}
+.cohort-em-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  background: var(--panel-hit);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+.cohort-em-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.cohort-em-scale {
+  position: absolute;
+  bottom: 6%;
+  left: 6%;
+  width: 24.4140625%;
+  text-align: center;
+  color: #fff;
+  font-family: inherit;
+  font-weight: 600;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  text-shadow: 0 1px 3px #000;
+  border-bottom: 3px solid #fff;
+  box-shadow: 0 1px 0 #111;
+}
+.cohort-em figcaption,
+.cohort-em-status {
+  margin: 0;
+  font-size: 0.94rem;
+  line-height: 1.45;
+}
+.cohort-em a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.cohort-em small {
+  display: block;
+  color: var(--panel-secondary);
+  font-size: 0.75rem;
+  padding-block: 0.1rem;
+}
+.cohort-em .cohort-em-source {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  color: var(--panel-accent);
+  font-weight: 550;
+  font-size: 0.875rem;
+}
+.cohort-em a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}

@@ -1,30 +1,17 @@
----
-import volumeUrl from "@/data/microns-volume.json?url";
----
-
-<figure
-  class="specimen"
-  data-neuron
-  data-volume={volumeUrl}
-  aria-label="Simplified MICrONS neuron reconstructions with simulated activity"
->
-  <button
-    type="button"
-    class="stimulus"
-    aria-label="Stimulate a neuron. Drag horizontally to rotate the reconstruction."
-    disabled
-  >
-    <span class="field" aria-hidden="true">
-      <noscript><span class="fallback-art"></span></noscript>
-      <canvas class="volume-geometry"></canvas>
-      <canvas class="volume-activity"></canvas>
-    </span>
-  </button>
+<figure class="specimen" data-neuron aria-label="Interactive MICrONS neuron reconstructions">
+  <iframe
+    class="neuron-frame"
+    src="/neurons/#embed"
+    title="Neuron field. Drag to rotate, tap a neuron or branch to stimulate it, or focus the field and press Enter."
+    loading="lazy"
+  ></iframe>
+  <noscript><span class="fallback-art" aria-hidden="true"></span></noscript>
   <div class="field-controls">
     <span class="gesture-hint" aria-hidden="true">
-      <span class="mouse-hint">Drag to rotate · Click to stimulate</span>
-      <span class="touch-hint">Swipe across to rotate · Tap to stimulate</span>
+      <span class="mouse-hint">Drag to rotate · Click to light up</span>
+      <span class="touch-hint">Swipe to rotate · Tap to light up</span>
     </span>
+    <a class="button explore-link" href="/neurons/?inspect=connections" data-explore-neurons>Explore neurons</a>
     <button
       type="button"
       class="playback"
@@ -39,118 +26,78 @@ import volumeUrl from "@/data/microns-volume.json?url";
     </button>
   </div>
 </figure>
+
 <script>
-  import type { activateNeuron } from "./neuron-activity";
-
-  type Scene = NonNullable<Awaited<ReturnType<typeof activateNeuron>>>;
   function bind(figure: HTMLElement) {
-    const trigger = figure.querySelector<HTMLButtonElement>(".stimulus")!;
+    const frame = figure.querySelector<HTMLIFrameElement>(".neuron-frame")!;
     const playback = figure.querySelector<HTMLButtonElement>(".playback")!;
-    const field = figure.querySelector<HTMLElement>(".field")!;
-    const motion = matchMedia("(prefers-reduced-motion: reduce)");
-    let scene: Scene | undefined, loading: Promise<void> | undefined;
-    let shown = true, paused = false, moved = false;
-    let yaw = 0, pitch = 0.19, rotated = false;
-    let down: { x: number; y: number; yaw: number; pitch: number } | undefined;
-    const taps: { x: number; y: number; time: number }[] = [];
+    const explore = figure.querySelector<HTMLAnchorElement>("[data-explore-neurons]")!;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    let paused = false;
+    let visible = true;
+    let activeDocument: Document | null = null;
+    let lastLight: boolean | undefined;
+    let lastPaused: boolean | undefined;
 
-    function start() {
-      if (scene || loading) return;
-      loading = Promise.all([
-        import("./neuron-activity"), import("../data/decode-microns"),
-        fetch(figure.dataset.volume!).then(r => {
-          if (!r.ok) throw Error("Neuron data unavailable");
-          return r.json();
-        }),
-      ]).then(async ([activity, decoder, volume]) => {
-        const ready = await activity.activateNeuron(figure, await decoder.decodeMicrons(volume));
-        if (!ready) throw Error("Canvas unavailable");
-        figure.classList.remove("scene-unavailable");
-        scene = ready;
-        scene.setPaused(paused);
-        if (!document.hidden && shown) {
-          if (rotated) scene.rotate(yaw, pitch);
-          const latest = taps.at(-1);
-          for (const tap of taps) {
-            if (latest && latest.time - tap.time < 1.5) scene.tap(tap.x, tap.y, tap.time);
-          }
-        }
-      }).catch(() => {
-        figure.classList.add("scene-unavailable");
-      }).finally(() => { loading = undefined; taps.length = 0; });
-    }
-    function syncPlayback() {
-      playback.hidden = motion.matches;
+    function sync() {
+      const target = frame.contentWindow;
+      const frameDocument = frame.contentDocument;
+      if (!target || !frameDocument?.documentElement?.hasAttribute("data-embed")) return;
+      if (frameDocument !== activeDocument) {
+        activeDocument = frameDocument;
+        lastLight = undefined;
+        lastPaused = undefined;
+      }
+      const light = document.documentElement.dataset.theme === "light";
+      const stopped = paused || !visible || document.hidden;
+      // Apply changes to the same-origin frame before a subsequent click or key can stimulate it.
+      if (light !== lastLight) {
+        target.dispatchEvent(new MessageEvent("message", { source: window, data: { type: "cohort:theme", light } }));
+        lastLight = light;
+      }
+      if (stopped !== lastPaused) {
+        target.dispatchEvent(new MessageEvent("message", { source: window, data: { type: "cohort:pause", paused: stopped } }));
+        lastPaused = stopped;
+      }
+      playback.hidden = reduced.matches || !figure.classList.contains("ready");
       playback.toggleAttribute("data-paused", paused);
       playback.title = paused ? "Play animation" : "Pause animation";
       playback.setAttribute("aria-label", playback.title);
-      field.style.animationPlayState = (paused || !shown || document.hidden) ? "paused" : "running";
     }
-    playback.addEventListener("click", () => {
-      paused = !paused;
-      taps.length = 0;
-      scene?.setPaused(paused);
-      syncPlayback();
-    });
-    motion.addEventListener("change", syncPlayback);
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) { taps.length = 0; down = undefined; }
-      else if (shown) start();
-      syncPlayback();
-    });
-    new IntersectionObserver(([entry]) => {
-      shown = entry.isIntersecting;
-      if (!shown) { taps.length = 0; down = undefined; }
-      else if (!document.hidden) start();
-      syncPlayback();
-    }).observe(figure);
 
-    trigger.addEventListener("pointerdown", e => {
-      if (!e.isPrimary || e.button !== 0) return;
-      down = { x: e.clientX, y: e.clientY, yaw, pitch };
-      moved = false;
-      if (e.pointerType === "mouse") start();
-    });
-    trigger.addEventListener("pointermove", e => {
-      if (!e.isPrimary || !down) return;
-      const dx = e.clientX - down.x, dy = e.clientY - down.y;
-      if (!moved && Math.hypot(dx, dy) < 6) return;
-      if (!moved && e.pointerType === "touch" && Math.abs(dy) > Math.abs(dx)) {
-        moved = true; down = undefined; return;
-      }
-      if (!moved) {
-        trigger.setPointerCapture(e.pointerId);
-        figure.classList.add("has-interacted");
-      }
-      moved = rotated = true;
-      yaw = down.yaw + dx * 0.007;
-      pitch = Math.max(-0.95, Math.min(0.95, down.pitch + dy * 0.005));
-      if (scene) scene.rotate(yaw, pitch);
-      else start();
-    });
-    trigger.addEventListener("pointerup", () => { down = undefined; });
-    trigger.addEventListener("pointercancel", () => { down = undefined; moved = true; });
-    trigger.addEventListener("lostpointercapture", () => { down = undefined; });
-    trigger.addEventListener("click", e => {
-      if (e.detail && moved) return;
-      const rect = field.getBoundingClientRect();
-      const x = e.detail ? (e.clientX - rect.left) / rect.width : -1;
-      const y = e.detail ? (e.clientY - rect.top) / rect.height : -1;
-      if (e.detail && (x < 0 || y < 0 || x > 1 || y > 1)) return;
-      figure.classList.add("has-interacted");
-      const time = performance.now() / 1000;
-      if (scene) scene.tap(x, y, time);
-      else {
-        if (taps.length >= 5) taps.shift();
-        taps.push({ x, y, time }); start();
+    function ready() {
+      figure.classList.add("ready");
+      sync();
+    }
+    window.addEventListener("message", event => {
+      if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
+      if (event.data?.type === "cohort:ready") ready();
+      if (event.data?.type === "cohort:interaction") figure.classList.add("has-interacted");
+      if (event.data?.type === "cohort:selection") {
+        const rootId = event.data.rootId;
+        if (typeof rootId === "string" && /^\d{18}$/.test(rootId)) {
+          const url = new URL(explore.href);
+          url.searchParams.set("cell", rootId);
+          explore.href = url.href;
+        }
       }
     });
-    trigger.disabled = false;
-    syncPlayback();
+    function checkFrame() {
+      if (frame.contentDocument?.documentElement?.dataset.rendered === "true") ready();
+      else sync();
+    }
+    frame.addEventListener("load", checkFrame);
+    playback.addEventListener("click", () => { paused = !paused; sync(); });
+    reduced.addEventListener("change", sync);
+    document.addEventListener("visibilitychange", sync);
+    new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); }).observe(figure);
+    checkFrame();
   }
   const figure = document.querySelector<HTMLElement>("[data-neuron]");
   if (figure) bind(figure);
 </script>
+
 <style>
   .specimen {
     --field-matte: #000;
@@ -169,51 +116,16 @@ import volumeUrl from "@/data/microns-volume.json?url";
     --control-bg: #ffffffb8;
     --control-border: #24202d55;
   }
-  .stimulus {
+  .neuron-frame, .fallback-art {
     display: block;
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
-    padding: 0;
-    overflow: hidden;
     border: 0;
-    border-radius: 0;
     background: var(--field-matte);
-    cursor: grab;
-    touch-action: pan-y pinch-zoom;
-    -webkit-tap-highlight-color: transparent;
   }
-  .stimulus:focus-visible {
-    outline-offset: -4px;
-  }
-  .stimulus:active {
-    cursor: grabbing;
-  }
-  .stimulus:disabled {
-    cursor: default;
-  }
-  .field,
-  .fallback-art,
-  canvas {
-    display: block;
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-  }
-  /* On software-rendered devices, move the two live canvases together between gestures. */
-  @keyframes tissue-drift {
-    from { transform: translate(-0.45%, 0.20%) scale(1.012); }
-    to { transform: translate(0.45%, -0.20%) scale(1.012); }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .software-rendered .field { animation: tissue-drift 15s ease-in-out infinite alternate; }
-  }
-  .playback[hidden] { display: none; }
-  .fallback-art,
-  .scene-unavailable .field {
+  .fallback-art {
     background: var(--field-matte) url("/images/microns-tissue-glow-dark.webp")
       center/cover no-repeat;
     background-image: image-set(
@@ -221,29 +133,14 @@ import volumeUrl from "@/data/microns-volume.json?url";
       url("/images/microns-tissue-glow-dark.webp") type("image/webp")
     );
   }
-  :global([data-theme="light"]) .fallback-art,
-  :global([data-theme="light"]) .scene-unavailable .field {
+  :global([data-theme="light"]) .fallback-art {
     background-image: url("/images/microns-tissue-luminous-light.webp");
     background-image: image-set(
       url("/images/microns-tissue-luminous-light.avif") type("image/avif"),
       url("/images/microns-tissue-luminous-light.webp") type("image/webp")
     );
   }
-  canvas {
-    visibility: hidden;
-  }
-  .specimen :global(.volume-software) {
-    display: block;
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-  }
-  .ready .volume-activity,
-  .with-gpu .volume-geometry {
-    visibility: visible;
-  }
+  .playback[hidden] { display: none; }
   .field-controls {
     position: absolute;
     z-index: 3;
@@ -266,6 +163,28 @@ import volumeUrl from "@/data/microns-volume.json?url";
     user-select: none;
   }
   .ready:not(.has-interacted) .gesture-hint { opacity: 1; }
+  .explore-link {
+    position: relative;
+    flex: none;
+    min-height: 2rem;
+    padding: .3rem .7rem;
+    font-size: .8125rem;
+    line-height: 1.25;
+    background: var(--button-bg);
+    border-color: var(--button-bg);
+    color: var(--button-ink);
+    pointer-events: auto;
+  }
+  @media (any-pointer: coarse) {
+    .explore-link::after {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      top: 50%;
+      height: 2.75rem;
+      transform: translateY(-50%);
+    }
+  }
   .touch-hint { display: none; }
   @media (pointer: coarse) {
     .mouse-hint { display: none; }
@@ -299,6 +218,10 @@ import volumeUrl from "@/data/microns-volume.json?url";
       right: 0.75rem;
       bottom: 2.5rem;
       gap: 0.5rem;
+    }
+    .gesture-hint {
+      text-wrap: balance;
+      font-size: .75rem;
     }
   }
   .play-icon,
