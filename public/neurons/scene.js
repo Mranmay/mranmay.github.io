@@ -71,7 +71,7 @@
   let prepared = null;
   if (!location.hash.includes("software")) {
     try {
-      prepared = window.fieldTissue.prepareNeuronGL(tissue);
+      prepared = window.fieldTissue.prepareNeuronGL(tissue, !!homepage);
     } catch (error) {
       console.warn("WebGL setup failed", error);
     }
@@ -600,11 +600,21 @@
     }
     ctx.restore();
   }
+  let firstDrawTime;
   function presentFirstFrame() {
     if (reportedReady || disposed) return;
     if (homepage && gpu && !gpu.readyToDraw()) {
-      // A submitted GPU draw may still be in flight on a cold graphics driver.
-      requestAnimationFrame(presentFirstFrame);
+      // Keep the opening frame visible while the GPU finishes. If the driver
+      // stalls, switch to the same fallback used for a lost WebGL context.
+      firstDrawTime ??= performance.now();
+      if (performance.now() - firstDrawTime > 1200) {
+        const stalled = gpu;
+        useSoftware();
+        resize();
+        stalled.dispose();
+      } else {
+        requestAnimationFrame(presentFirstFrame);
+      }
       return;
     }
     reportedReady = true;
@@ -1057,12 +1067,7 @@
       gpu?.dispose();
       return;
     }
-    if (gpu) {
-      const gl = tissue.getContext("webgl2"),
-        ext = gl.getExtension("WEBGL_debug_renderer_info");
-      const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "";
-      if (/swiftshader|llvmpipe|softpipe|software rasterizer/i.test(renderer)) maxPixels = 540000;
-    }
+    if (gpu && prepared.software) maxPixels = 540000;
   }
   // A pending WebGL initialization is not a software-only device.
   if (!gpu) useSoftware();

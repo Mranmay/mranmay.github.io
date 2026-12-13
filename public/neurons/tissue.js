@@ -606,7 +606,7 @@ void main(){
     mesh.indexOffset = indexOffset;
   }
 
-  function prepareNeuronGL(canvas) {
+  function prepareNeuronGL(canvas, hardwareOnly = false) {
     let candidate;
     try {
       candidate = canvas.getContext("webgl2", {
@@ -622,6 +622,12 @@ void main(){
     }
     if (!candidate) return null;
     const gl = candidate;
+    // CPU-backed WebGL can take seconds to shade even one frame. The homepage
+    // already has a Canvas renderer that uses these same reconstructions.
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : "";
+    const software = /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(renderer);
+    if (hardwareOnly && software) return null;
     function compile(type, source) {
       const shader = gl.createShader(type);
       if (!shader) return null;
@@ -646,7 +652,7 @@ void main(){
     const parallel = gl.getExtension("KHR_parallel_shader_compile");
     const programs = [link(vertexSource, fragmentSource), link(opticalVertex, opticalFragment)];
     gl.flush();
-    return { gl, programs, parallel };
+    return { gl, programs, parallel, software };
   }
 
   async function initNeuronGL(canvas, cells, prepared = prepareNeuronGL(canvas)) {
@@ -942,8 +948,10 @@ void main(){
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         }
         optics?.present(light, scale);
+        const firstDraw = !lastFrame;
         gl.deleteSync(lastFrame);
         lastFrame = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (firstDraw) gl.flush();
       },
     };
   }
