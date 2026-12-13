@@ -1111,12 +1111,36 @@ void main(){
         row.push(id);
       }
     }
-    return { cell, points, edges, incident, somaIndex, segments, contacts: [] };
+    // Only hand off to vertices connected to this soma. Sample the same 48
+    // candidate contacts as the original field; a touched fragment may use its own.
+    const connected = [somaIndex];
+    const seen = new Uint8Array(points.length);
+    seen[somaIndex] = 1;
+    for (let i = 0; i < connected.length; i++) {
+      const node = connected[i];
+      for (const id of incident[node]) {
+        const edge = edges[id];
+        const next = edge.a === node ? edge.b : edge.a;
+        if (!seen[next]) { seen[next] = 1; connected.push(next); }
+      }
+    }
+    const stride = Math.max(1, Math.ceil(connected.length / 48));
+    const contacts = connected.filter((_, i) => i % stride === 0);
+    return { cell, points, edges, incident, somaIndex, segments, contacts };
   }
-  function css(rgb, bright, light) {
-    const vals = rgb.map((v) => Math.round(light ? v * (1 - bright * 0.48) : v + (255 - v) * bright));
-    return "rgb(" + vals.join(",") + ")";
+  function toHsl(rgb) {
+    const [r, g, b] = rgb.map(channel => channel / 255);
+    const hi = Math.max(r, g, b), lo = Math.min(r, g, b), range = hi - lo;
+    const l = (hi + lo) / 2;
+    if (!range) return { h: 0, s: 0, l };
+    const sector = hi === r ? (g - b) / range : hi === g ? 2 + (b - r) / range : 4 + (r - g) / range;
+    return { h: (sector * 60 + 360) % 360, s: range / (1 - Math.abs(2 * l - 1)), l };
   }
+  function transferColor(a, b, t) {
+    const hue = a.h + (((b.h - a.h + 540) % 360) - 180) * t;
+    return `hsl(${hue},${(a.s + (b.s - a.s) * t) * 100}%,${(a.l + (b.l - a.l) * t) * 100}%)`;
+  }
+  const cableScreen = [0, 0, 0, 1];
   function addBands(ctx, front, tail, head, project) {
     const { bands, longest } = front.pattern,
       points = front.arbor.points;
@@ -1141,14 +1165,83 @@ void main(){
         dx = z.x - a.x,
         dy = z.y - a.y,
         dz = z.z - a.z;
-      const p = project(a.x + dx * f, a.y + dy * f, a.z + dz * f),
-        q = project(a.x + dx * t, a.y + dy * t, a.z + dz * t);
+      const p = project(a.x + dx * f, a.y + dy * f, a.z + dz * f, cableScreen);
       ctx.moveTo(p[0], p[1]);
+      const q = project(a.x + dx * t, a.y + dy * t, a.z + dz * t, cableScreen);
       ctx.lineTo(q[0], q[1]);
       n++;
     }
     return n;
   }
+  const somaGlowDuration = 1.8;
+  const burstFade = 0.45;
+  const burstDuration = 2.34 / pulseTravelRate + burstFade;
+
+  function nearestVertex(arbor, point, candidates, distance, bestSquared = Infinity) {
+    let best = -1;
+    function consider(i) {
+      if (distance && !Number.isFinite(distance[i])) return;
+      const d = sq(arbor.points[i], point);
+      if (d < bestSquared) {
+        best = i;
+        bestSquared = d;
+      }
+    }
+    if (candidates) {
+      for (const i of candidates) consider(i);
+    } else {
+      for (let i = 0; i < arbor.points.length; i++) consider(i);
+    }
+    return best;
+  }
+
+  // A tap opens a local neighborhood in physical space. The explicit Pulse
+  // control in the inspector follows the measured directed graph for two hops.
+  function planRelays(cells, out, source, directTap, solo) {
+    const root = { index: source, parent: null, radius: 0 };
+    const nodes = [root];
+    if (solo) return nodes;
+    const distance = i => sq(cells[i].soma, cells[source].soma);
+    const order = (a, b) => distance(a) - distance(b);
+    if (!directTap) {
+      const seen = new Set([source]);
+      root.depth = 0;
+      for (const node of nodes) {
+        if (node.depth >= 2) continue;
+        for (const index of [...out[node.index]].sort(order)) {
+          if (seen.has(index)) continue;
+          seen.add(index);
+          nodes.push({ index, parent: node, depth: node.depth + 1 });
+        }
+      }
+      return nodes;
+    }
+    const ordered = cells.map((_, i) => i).filter(i => i !== source).sort(order);
+    for (const index of ordered) {
+      let parent = root;
+      if (nodes.length > 3) {
+        let nearest = Infinity;
+        for (const candidate of nodes) {
+          const d = sq(cells[index].soma, cells[candidate.index].soma);
+          if (d < nearest) { nearest = d; parent = candidate; }
+        }
+      }
+      nodes.push({ index, parent, radius: Math.sqrt(distance(index)) });
+    }
+    return nodes;
+  }
+
+  function tapLimit(nodes, charge) {
+    const local = Math.min(4, nodes.length);
+    const drive = clamp((charge - 1) / 3.6, 0, 1);
+    if (!drive) return local;
+    const near = nodes[local - 1].radius;
+    const radius = near + (nodes[nodes.length - 1].radius - near) * drive ** 1.45;
+    let limit = local;
+    while (limit < nodes.length && nodes[limit].radius <= radius + 1e-6) limit++;
+    return limit;
+  }
+
   function createActivation(cells, pairs, records, canvas, project, view, status) {
     const ctx = canvas.getContext("2d"),
       out = cells.map(() => []),
@@ -1161,9 +1254,10 @@ void main(){
       if (!sites.has(key)) sites.set(key, []);
       sites.get(key).push({ pre: a, post: b, x, y, z });
     }
-    const masks = /* @__PURE__ */ new Map(),
-      haloCache = /* @__PURE__ */ new Map();
-    const fronts = /* @__PURE__ */ new Map();
+    const masks = new Map(), darkColors = new Map(), lightColors = new Map();
+    const fronts = new Set(), somaHits = new Map();
+    const relayCapacity = navigator.maxTouchPoints > 0 ? 10 : 14;
+    let spread = null, lastInput = null;
     let frame = 0,
       timer = 0,
       lastPaint = 0,
@@ -1181,7 +1275,13 @@ void main(){
     }
     function pattern(i, input) {
       const a = arbor(i);
-      if (input) return traceArbor(a, input);
+      if (input && !("node" in input && input.node === a.somaIndex)) {
+        if ("edge" in input && lastInput?.index === i && lastInput.edge === input.edge &&
+            lastInput.fraction === input.fraction) return lastInput.pattern;
+        const p = traceArbor(a, input);
+        if ("edge" in input) lastInput = { index: i, ...input, pattern: p };
+        return p;
+      }
       let p = fromSoma.get(i);
       if (!p) {
         p = traceArbor(a, { node: a.somaIndex });
@@ -1190,186 +1290,259 @@ void main(){
       return p;
     }
     function clear() {
-      const v = view();
-      ctx.clearRect(0, 0, v.w, v.h);
+      // The backing store is rounded to integer pixels at fractional DPR.
+      ctx.save();
+      ctx.resetTransform();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
     }
     function stop() {
       if (frame) cancelAnimationFrame(frame);
       clearTimeout(timer);
       frame = timer = 0;
       fronts.clear();
+      somaHits.clear();
+      spread = null;
       clear();
       status("");
     }
-    function colors(i) {
-      const v = view(),
-        m = cellMaterial(cells[i]);
-      return v.light ? m.lightPigment : m.pigment;
+    function colors(i, light) {
+      const cache = light ? lightColors : darkColors;
+      let ink = cache.get(i);
+      if (!ink) {
+        const material = cellMaterial(cells[i]);
+        const pigment = light ? material.lightPigment : material.pigment;
+        const gain = light ? 1 : 255 / Math.max(1, ...pigment);
+        const lift = light ? 0.08 : 0.15, somaLift = light ? 0.53 : 0.62;
+        const highlight = pigment.map(c => Math.round(c * gain * (1 - lift) + 255 * lift));
+        const core = highlight.map(c => Math.round(c + (255 - c) * somaLift));
+        ink = {
+          base: `rgb(${pigment.map(Math.round)})`, wave: `rgb(${highlight})`, soma: `rgb(${core})`,
+          hue: toHsl(highlight), halo: halo(pigment),
+        };
+        cache.set(i, ink);
+      }
+      return ink;
     }
-    function near(a, p, distance) {
-      let closest = -1,
-        best = 13 ** 2;
-      for (let j = 0; j < a.points.length; j++) {
-        if (distance && !Number.isFinite(distance[j])) continue;
-        const d = sq(a.points[j], p);
-        if (d < best) {
-          best = d;
-          closest = j;
+    function relayContact(parent, index, directTap) {
+      const from = parent.arbor, to = arbor(index);
+      const distance = parent.pattern.distance;
+      let exit = -1, entry = -1, earliest = Infinity;
+      for (const p of sites.get(parent.index + "/" + index) || []) {
+        const a = nearestVertex(from, p, null, distance, 13 ** 2);
+        const b = nearestVertex(to, p, null, null, 13 ** 2);
+        if (a >= 0 && b >= 0 && distance[a] < earliest) {
+          exit = a; entry = b; earliest = distance[a];
         }
       }
-      return closest;
-    }
-    function transfer(parent, dst, tempo) {
-      const found = sites.get(parent.index + "/" + dst) || [],
-        to = arbor(dst);
-      let best = Infinity,
-        entry = -1;
-      for (const p of found) {
-        const a = near(parent.arbor, p, parent.pattern.distance),
-          b = near(to, p);
-        if (a < 0 || b < 0) continue;
-        const lag = parent.pattern.distance[a] / parent.speed + 0.085 / tempo;
-        if (lag < best) {
-          best = lag;
-          entry = b;
-        }
+      if (exit < 0 && !directTap) {
+        // The connection is known, but its site is unavailable in this export.
+        const gap = Math.sqrt(sq(from.cell.soma, to.cell.soma));
+        return { entry: to.somaIndex, ready: parent.born + 0.27 + Math.min(0.33, gap / 560) };
       }
-      if (entry >= 0) return { lag: best, stim: { node: entry } };
-      return {
-        lag: (0.27 + Math.min(0.33, Math.sqrt(sq(parent.arbor.cell.soma, to.cell.soma)) / 560)) / tempo,
-        stim: void 0,
-      };
+      if (exit < 0) {
+        const target = between(from.cell.soma, to.cell.soma, 0.52);
+        exit = nearestVertex(from, target, from.contacts, distance);
+        if (exit < 0) exit = nearestVertex(from, target, null, distance);
+        const towards = between(from.points[exit], to.cell.soma, 0.42);
+        entry = nearestVertex(to, towards, to.contacts);
+      }
+      const start = from.points[exit], end = to.points[entry];
+      return { entry, ready: parent.born + distance[exit] / parent.speed, start, end };
     }
-    function halo(color, isLight) {
-      const k = color.join(",") + isLight;
-      let s = haloCache.get(k);
-      if (s) return s;
-      s = document.createElement("canvas");
-      s.width = s.height = 64;
-      const p = s.getContext("2d"),
-        g = p.createRadialGradient(32, 32, 0, 32, 32, 32);
-      const col = color.map(Math.round);
-      for (const [radius, opacity] of [
-        [0, 0.82],
-        [0.28, 0.65],
-        [0.55, 0.18],
-        [0.78, 0.06],
-        [1, 0],
-      ])
-        g.addColorStop(radius, "rgba(" + col.join(",") + "," + opacity + ")");
-      p.fillStyle = g;
-      p.fillRect(0, 0, 64, 64);
-      haloCache.set(k, s);
-      return s;
+    function halo(pigment) {
+      const image = document.createElement("canvas");
+      image.width = image.height = 64;
+      const pen = image.getContext("2d");
+      const gradient = pen.createRadialGradient(32, 32, 0, 32, 32, 32);
+      const rgb = pigment.map(Math.round).join(",");
+      for (const t of [0, 0.12, 0.25, 0.4, 0.56, 0.72, 0.86, 1]) {
+        const q = t * 3.6;
+        const opacity = t === 1 ? 0 : (0.26 * Math.exp(-0.5 * q * q) + 0.05 * Math.exp(-0.16 * q * q)) / 0.31;
+        gradient.addColorStop(t, `rgba(${rgb},${opacity})`);
+      }
+      pen.fillStyle = gradient;
+      pen.fillRect(0, 0, 64, 64);
+      return image;
     }
-    function stamp(front, strength, mask) {
-      const cell = front.arbor.cell,
-        v = view(),
-        base = project(cell.soma.x, cell.soma.y, cell.soma.z),
-        color = colors(front.index);
-      if (!base || base[0] < -70 || base[0] > v.w + 70 || base[1] < -70 || base[1] > v.h + 70) return;
-      const key = [
-        Math.round(v.yaw * 120),
-        Math.round(v.pitch * 120),
-        Math.round(base[3] * v.scale * 100),
-        v.light,
-      ].join("/");
-      let slot = masks.get(front.index);
-      if (!slot || slot.v !== key) {
+    function stamp(index, strength, mask, v) {
+      const cell = cells[index], base = project(cell.soma.x, cell.soma.y, cell.soma.z);
+      if (base[0] < -70 || base[0] > v.w + 70 || base[1] < -70 || base[1] > v.h + 70) return;
+      const size = base[3] * v.scale, ink = colors(index, v.light);
+      let slot = masks.get(index);
+      // Reuse the measured silhouette during the tiny camera steps of idle drift.
+      if (!slot || slot.ink !== ink || slot.roll !== v.roll ||
+          Math.abs(v.yaw - slot.yaw) > 0.018 || Math.abs(v.pitch - slot.pitch) > 0.018 ||
+          Math.abs(size / slot.body.size - 1) > 0.25) {
         const proj = (q) => {
-          const a = project(q.x, q.y, q.z);
+          const a = project(q.x, q.y, q.z, cableScreen);
           return { x: a[0], y: a[1], size: a[3] * v.scale };
         };
-        const shape = somaAxes(cell),
+        let tip, elongation;
+        if (!cell.surface?.indices.length) {
+          const shape = somaAxes(cell);
           tip = {
             x: cell.soma.x + cell.radius * shape.axis.x,
             y: cell.soma.y + cell.radius * shape.axis.y,
             z: cell.soma.z + cell.radius * shape.axis.z,
           };
-        const img = slot?.body.image ?? document.createElement("canvas");
-        const body = somaSprite(
-          cell,
-          proj,
-          { x: base[0], y: base[1], size: base[3] * v.scale },
-          tip,
-          shape.elongation,
-          css(color, 0.04, v.light),
-          css(color, v.light ? 0.16 : 0.52, v.light),
-          img,
-        );
-        slot = { v: key, body };
-        masks.set(front.index, slot);
+          elongation = shape.elongation;
+        }
+        const image = slot?.body.image ?? document.createElement("canvas");
+        const body = somaSprite(cell, proj, { x: base[0], y: base[1], size }, tip, elongation, ink.wave, ink.soma, image);
+        slot = { yaw: v.yaw, pitch: v.pitch, roll: v.roll, ink, body };
+        masks.set(index, slot);
       }
-      const b = slot.body;
-      ctx.globalAlpha = strength;
+      const b = slot.body, zoom = size / b.size;
       if (!mask) {
-        const r = Math.max(cell.radius * base[3] * v.scale * 2.7, 0.85 * Math.max(b.width, b.height));
-        ctx.drawImage(halo(color, v.light), base[0] - r, base[1] - r, 2 * r, 2 * r);
+        const r = Math.max(cell.radius * size * 2.7, 0.85 * zoom * Math.max(b.width, b.height));
+        ctx.globalAlpha = strength * 0.93;
+        ctx.drawImage(ink.halo, base[0] - r, base[1] - r, 2 * r, 2 * r);
       }
-      ctx.drawImage(b.image, base[0] + b.left, base[1] + b.top, b.width, b.height);
+      ctx.globalAlpha = strength;
+      ctx.drawImage(b.image, base[0] + b.left * zoom, base[1] + b.top * zoom, b.width * zoom, b.height * zoom);
     }
+    const cableMasks = new Set();
+    function drawBridge(f, now, fade, v) {
+      const bridge = f.bridge, head = clamp((now - bridge.born) / bridge.duration, 0, 1);
+      if (!head) return;
+      const tail = Math.max(0, head - 0.46);
+      const a = between(bridge.start, bridge.end, tail), b = between(bridge.start, bridge.end, head);
+      const left = project(a.x, a.y, a.z), right = project(b.x, b.y, b.z);
+      const from = colors(bridge.from, v.light).hue, to = colors(f.index, v.light).hue;
+      const gradient = ctx.createLinearGradient(left[0], left[1], right[0], right[1]);
+      gradient.addColorStop(0, transferColor(from, to, tail));
+      gradient.addColorStop(0.5, transferColor(from, to, (tail + head) / 2));
+      gradient.addColorStop(1, transferColor(from, to, head));
+      ctx.beginPath();
+      ctx.moveTo(left[0], left[1]);
+      ctx.lineTo(right[0], right[1]);
+      ctx.strokeStyle = gradient;
+      ctx.lineWidth = 3.15 * v.scale;
+      ctx.globalAlpha = 0.21 * fade;
+      ctx.stroke();
+      ctx.lineWidth = 1.08 * v.scale;
+      ctx.globalAlpha = 0.97 * fade;
+      ctx.stroke();
+      cableMasks.add(bridge.from);
+      cableMasks.add(f.index);
+    }
+    const somaCutoff = Math.exp(-somaGlowDuration / 0.65);
     function draw(now) {
-      clear();
       const v = view();
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      const bodyHits = [];
-      const tints = /* @__PURE__ */ new Set();
-      const fade = still ? 1 : clamp((expiry - now) / 0.52, 0, 1);
-      const total = fronts.size;
+      clear();
+      ctx.lineJoin = ctx.lineCap = "round";
+      const fade = still ? 1 : clamp((expiry - now) / burstFade, 0, 1);
+      cableMasks.clear();
       for (const f of fronts.values()) {
         const age = now - f.born;
-        if (!still && age < 0) continue;
-        const tail = still ? 0 : (age - 0.285) * f.speed,
-          head = still ? f.pattern.extent + 1 : Math.max(0.5, age * f.speed);
-        const color = colors(f.index);
-        if (addBands(ctx, f, tail, head, project)) {
-          const width = clamp(v.scale * 0.62, 1.15, 3.8) * (f.direct ? 1 : 0.86);
-          ctx.strokeStyle = css(color, 0, v.light);
-          ctx.globalAlpha = fade * (still ? 0.24 : 0.42);
-          ctx.lineWidth = width * (total > 30 ? 2.45 : 3.3);
-          ctx.stroke();
-          ctx.strokeStyle = css(color, v.light ? 0.22 : 0.42, v.light);
-          ctx.globalAlpha = fade * (still ? 0.7 : 0.97);
-          ctx.lineWidth = width;
-          ctx.stroke();
-          tints.add(f);
+        if (!still && age < 0) {
+          if (f.bridge && fade > 0) drawBridge(f, now, fade, v);
+          continue;
         }
-        if (!still && age < 0.24) {
-          const q = f.pattern.origin,
-            p = project(q.x, q.y, q.z),
-            r = clamp(7 * v.scale * p[3], 12, 57);
-          ctx.globalAlpha = 0.88 * (1 - age / 0.24);
-          ctx.drawImage(halo(color, v.light), p[0] - r, p[1] - r, 2 * r, 2 * r);
+        const tail = still ? 0 : (age - 0.22 * f.decay) * f.speed;
+        if (fade > 0 && f.pattern && tail <= f.pattern.extent) {
+          const head = still ? f.pattern.extent + 1 : age * f.speed;
+          const ink = colors(f.index, v.light);
+          if (addBands(ctx, f, tail, head, project)) {
+            ctx.strokeStyle = ink.base;
+            ctx.globalAlpha = still ? 0.14 : 0.22 * fade;
+            ctx.lineWidth = v.scale * (still ? 2.43 : 3.15);
+            ctx.stroke();
+            ctx.strokeStyle = ink.wave;
+            ctx.globalAlpha = still ? 0.67 : 0.96 * fade;
+            ctx.lineWidth = v.scale * (still ? 0.77 : 1.08);
+            ctx.stroke();
+            cableMasks.add(f.index);
+          }
+          if (!still && age < 0.2) {
+            const q = f.pattern.origin, p = project(q.x, q.y, q.z);
+            const r = 6 * p[3] * v.scale;
+            ctx.globalAlpha = fade * 0.9 * (1 - age / 0.2);
+            ctx.drawImage(ink.halo, p[0] - r, p[1] - r, 2 * r, 2 * r);
+          }
         }
-        const at = f.pattern.distance[f.arbor.somaIndex] / f.speed,
-          bodyAge = age - at;
-        if (still || (bodyAge >= 0 && bodyAge < 2.25)) {
-          const part = still
-            ? 0.86
-            : clamp(
-                (Math.exp(-bodyAge / 0.77) - Math.exp(-2.25 / 0.77)) / (1 - Math.exp(-2.25 / 0.77)),
-                0,
-                1,
-              );
-          bodyHits.push({ f, strength: part * fade });
-        }
+        if (still) somaHits.set(f.index, f.somaArrival);
       }
-      ctx.globalCompositeOperation = "destination-out";
-      for (const f of tints) stamp(f, 1, true);
-      ctx.globalCompositeOperation = "source-over";
-      for (const r of bodyHits) stamp(r.f, r.strength, false);
+      if (cableMasks.size) {
+        ctx.globalCompositeOperation = "destination-out";
+        for (const index of cableMasks) stamp(index, 1, true, v);
+        ctx.globalCompositeOperation = "source-over";
+      }
+      for (const [index, arrival] of somaHits) {
+        const age = now - arrival;
+        if (!still && age >= somaGlowDuration) somaHits.delete(index);
+        else stamp(index, still ? 0.8 : (Math.exp(-age / 0.65) - somaCutoff) / (1 - somaCutoff), false, v);
+      }
       ctx.globalAlpha = 1;
     }
+    function front(index, input, born, rate, direct) {
+      const a = arbor(index), p = pattern(index, input);
+      const speed = p.speed * rate;
+      return {
+        index, arbor: a, pattern: p, speed, born, direct,
+        decay: 1 / Math.sqrt(rate),
+        cableEnd: born + p.extent / speed + 0.34 / Math.sqrt(rate),
+        somaArrival: born + p.distance[a.somaIndex] / speed,
+      };
+    }
+
+    function advance(now) {
+      let relays = 0;
+      for (const f of fronts) {
+        // A soma keeps its own fade after its cable is gone or a later tap replaces it.
+        if (f.somaArrival <= Math.min(now, expiry) && now - f.somaArrival < somaGlowDuration &&
+            f.somaArrival > (somaHits.get(f.index) ?? -Infinity)) somaHits.set(f.index, f.somaArrival);
+        if (now < Math.min(expiry, f.cableEnd)) {
+          if (!f.direct) relays++;
+        } else fronts.delete(f);
+      }
+      if (!spread || !spread.pending || now >= expiry - burstFade) return;
+      const { nodes, limit, directTap } = spread;
+      const drive = directTap ? Math.max(0, limit - 4) / Math.max(1, cells.length - 4) : 0;
+      const rate = 1 + 9 * drive;
+      let slots = directTap
+        ? Math.min(1 + Math.round(3 * drive), relayCapacity + Math.round(8 * drive) - relays)
+        : 4;
+      let newContacts = 4;
+      // Defer arbor tracing until the parent reaches this contact. A burst
+      // gets a bounded slice per paint, even when taps recruit the whole field.
+      const deadline = performance.now() + 3;
+      for (let n = 1; n < limit && slots > 0; n++) {
+        const node = nodes[spread.cursor];
+        spread.cursor = spread.cursor % (limit - 1) + 1;
+        const parent = node.parent.front;
+        if (node.front || !parent || parent.born > now) continue;
+        if (!node.contact) {
+          if (!newContacts) continue;
+          node.contact = relayContact(parent, node.index, directTap);
+          newContacts--;
+        }
+        const contact = node.contact;
+        if (now >= contact.ready) {
+          const gap = contact.start ? Math.sqrt(sq(contact.start, contact.end)) : 0;
+          const duration = gap ? Math.max(0.065, Math.min(0.55, 0.12 + gap / 235) / rate) / pulseTravelRate : 0;
+          const f = front(node.index, { node: contact.entry }, now + duration, rate, false);
+          if (duration) f.bridge = { from: parent.index, start: contact.start, end: contact.end, born: now, duration };
+          node.front = f;
+          fronts.add(f);
+          spread.pending--;
+          slots--;
+        }
+        if (performance.now() >= deadline) break;
+      }
+    }
+
     function tick(t) {
       frame = 0;
       const now = t / 1e3;
-      const v = view();
-      if (!v.visible || now >= expiry) {
-        stop();
-        return;
-      }
-      if (now - lastPaint >= 0.029) {
+      if (!view().visible) { stop(); return; }
+      if (now - lastPaint >= 1 / 30 - 0.0005) {
+        advance(now);
+        if (!fronts.size && !somaHits.size && (!spread?.pending || now >= expiry - burstFade)) {
+          stop();
+          return;
+        }
         lastPaint = now;
         draw(now);
       }
@@ -1379,103 +1552,58 @@ void main(){
       const v = view();
       if (!v.visible) return;
       const now = performance.now() / 1e3;
-      const directTap = mode === "tap";
-      charge = directTap ? nextCharge(now - lastTap > 2.8 ? 0 : charge, now - lastTap) : 1;
+      const directTap = mode === "tap", interval = now - lastTap;
+      const continuing = directTap && interval < 1.5;
+      charge = directTap ? nextCharge(continuing ? charge : 0, interval) : 1;
       lastTap = directTap ? now : -Infinity;
+
       if (frame) cancelAnimationFrame(frame);
       clearTimeout(timer);
       frame = timer = 0;
-      const wasStill = still;
+      if (!directTap || still || v.still) somaHits.clear();
+      if (!directTap || still || v.still || now >= expiry) {
+        fronts.clear();
+        spread = null;
+      }
       still = v.still;
-      if (!directTap || wasStill || still) fronts.clear();
-      else for (const [idx, f] of fronts) if (f.last <= now) fronts.delete(idx);
-      const drive = directTap ? clamp((charge - 1) / 3.45, 0, 1) : 0,
-        tempo = 1 + drive * 3.1;
-      const limit = v.solo
-        ? 1
-        : directTap
-          ? Math.min(cells.length, 3 + Math.round((cells.length - 3) * drive ** 1.65))
-          : cells.length;
-      const seen = /* @__PURE__ */ new Set(),
-        ordered = [];
-      const order = (x, y) => sq(cells[x].soma, cells[i].soma) - sq(cells[y].soma, cells[i].soma);
-      function add(index, parent, depth) {
-        if (!seen.has(index) && ordered.length < limit) {
-          seen.add(index);
-          ordered.push({ index, parent, depth });
-        }
-      }
-      add(i, -1, 0);
-      for (let n = 0; n < ordered.length && ordered.length < limit; n++) {
-        const node = ordered[n];
-        if (!directTap && node.depth >= 2) continue;
-        for (const child of [...out[node.index]].sort(order)) add(child, node.index, node.depth + 1);
-        if (directTap && n === 0 && ordered.length < Math.min(limit, 3)) {
-          const nearest = cells.map((_, j) => j).sort(order);
-          for (const idx of nearest) {
-            if (ordered.length >= Math.min(limit, 3)) break;
-            add(idx, -1, 0);
-          }
-        }
-      }
-      let stim;
+      let input;
       if (hit && !hit.onSoma && hit.branch >= 0) {
-        const id = arbor(i).segments[hit.branch]?.[hit.segment];
-        if (id !== void 0 && id >= 0) stim = { edge: id, fraction: clamp(hit.fraction, 0, 1) };
+        const edge = arbor(i).segments[hit.branch]?.[hit.segment];
+        if (edge >= 0) input = { edge, fraction: clamp(hit.fraction, 0, 1) };
       }
-      const batch = /* @__PURE__ */ new Map();
-      let directCount = 0;
-      for (const node of ordered) {
-        let input = node.index === i ? stim : void 0,
-          born = now;
-        if (node.parent >= 0) {
-          const source = batch.get(node.parent);
-          const relay = transfer(source, node.index, tempo);
-          input = relay.stim;
-          born = source.born + relay.lag;
-        } else {
-          born += directCount++ * 0.075;
-        }
-        const existing = fronts.get(node.index);
-        if (existing && node.index !== i && existing.last > now + 0.15 && existing.born <= born) {
-          batch.set(node.index, existing);
-          continue;
-        }
-        const p = pattern(node.index, input),
-          speed = p.speed * tempo;
-        const life = Math.max(
-          p.extent / speed + 0.35,
-          (Number.isFinite(p.distance[arbor(node.index).somaIndex])
-            ? p.distance[arbor(node.index).somaIndex] / speed
-            : 0) + 2.25,
-        );
-        const f = {
-          index: node.index,
-          arbor: arbor(node.index),
-          pattern: p,
-          speed,
-          born,
-          last: born + life,
-          direct: node.parent < 0,
-        };
-        fronts.set(node.index, f);
-        batch.set(node.index, f);
+      const source = front(i, input, now, 1, true);
+      const inputs = Array.from(fronts).filter(f => f.direct);
+      if (inputs.length >= 4) fronts.delete(inputs[1]);
+      fronts.add(source);
+
+      if (!continuing || spread?.nodes[0].index !== i || spread.solo !== v.solo ||
+          (!spread.pending && tapLimit(spread.nodes, charge) <= spread.limit)) {
+        const nodes = planRelays(cells, out, i, directTap, v.solo);
+        nodes[0].front = source;
+        spread = { nodes, limit: 1, pending: 0, cursor: 1, directTap, solo: v.solo };
       }
-      expiry = still
-        ? now + 1.3
-        : Math.min(now + 7.6, Math.max(...Array.from(fronts.values(), (f) => f.last)) + 0.06);
-      status(" \xB7 Simulated pulse \xB7 " + ordered.length + " cell" + (ordered.length === 1 ? "" : "s"));
-      lastPaint = now;
-      draw(now);
+      const limit = directTap ? Math.max(spread.limit, tapLimit(spread.nodes, charge)) : spread.nodes.length;
+      spread.pending += limit - spread.limit;
+      spread.limit = limit;
+      expiry = now + (directTap ? burstDuration : 7.6);
+      status(" · Simulated pulse · " + limit + " cell" + (limit === 1 ? "" : "s"));
       if (still) {
-        timer = window.setTimeout(stop, 1300);
-      } else frame = requestAnimationFrame(tick);
+        for (const node of spread.nodes.slice(1, limit)) {
+          somaHits.set(node.index, now);
+        }
+        draw(now);
+        timer = window.setTimeout(stop, 900);
+      } else {
+        lastPaint = -Infinity;
+        frame = requestAnimationFrame(tick);
+      }
     }
     return {
       start,
       stop,
       repaint: () => {
-        if (fronts.size) draw(performance.now() / 1e3);
+        // A travelling wave already has a scheduled frame at the current camera pose.
+        if (still && fronts.size) draw(performance.now() / 1e3);
       },
       resetCharge: () => {
         lastTap = -Infinity;
