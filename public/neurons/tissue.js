@@ -615,6 +615,7 @@ void main(){
         depth: true,
         stencil: false,
         powerPreference: "low-power",
+        failIfMajorPerformanceCaveat: hardwareOnly,
         preserveDrawingBuffer: false,
       });
     } catch {

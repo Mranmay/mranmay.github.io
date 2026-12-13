@@ -67,13 +67,18 @@
     }
     return new Response(compressed.pipeThrough(new DecompressionStream("gzip"))).json();
   }
-  const cohort = loadCohort();
-  let prepared = null;
-  if (!location.hash.includes("software")) {
+  async function prepareRenderer() {
+    if (location.hash.includes("software")) return null;
+    if (homepage) {
+      // Context creation can block compositing on a cold driver. Give the
+      // browser a paint opportunity first, while the data is already in flight.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
     try {
-      prepared = window.fieldTissue.prepareNeuronGL(tissue, !!homepage);
+      return window.fieldTissue.prepareNeuronGL(tissue, !!homepage);
     } catch (error) {
       console.warn("WebGL setup failed", error);
+      return null;
     }
   }
 
@@ -92,7 +97,7 @@
       if (distance < 5) pendingTap = { x: e.offsetX, y: e.offsetY };
     };
   }
-  const dataset = await cohort;
+  const [dataset, prepared] = await Promise.all([loadCohort(), prepareRenderer()]);
   const { scene, info, meta, edges, tuning, sites, surfaces = {}, materials = {}, camera } = dataset;
   function signalsFor(cell) {
     const soma = cell.soma,
