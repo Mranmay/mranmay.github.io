@@ -22,6 +22,7 @@
   let driftTimer = 0,
     driftClock = 0,
     lastDrift = 0,
+    holdDriftUntil = 0,
     driftX = 0,
     driftY = 0;
   function applyTheme(useLight) {
@@ -40,8 +41,10 @@
     }
     if (e.data.type === "cohort:pause" && paused !== !!e.data.paused) {
       paused = !!e.data.paused;
-      if (!startup && paused) stopPulse();
-      if (!startup) scheduleDrift();
+      if (!startup) {
+        stopPulse();
+        scheduleDrift();
+      }
     }
     if (e.data.type === "cohort:reset" && !startup) reset();
   });
@@ -218,6 +221,7 @@
     c.material = window.fieldTissue.cellMaterial(c);
     window.fieldTissue.setFocalArbor(c);
     if (!signals.length && c.material.emission > 0) c.signals = signalsFor(c);
+    window.fieldPick.prepare(c);
     return c;
   }
   const cells = await window.fieldTissue.mapCells(scene, unpack),
@@ -263,7 +267,9 @@
     : -1;
   const firstCell = requestedIndex < 0 ? anchor : requestedIndex;
 
+  let lastPick;
   function orient() {
+    lastPick = null;
     cosY = Math.cos(yaw + driftX);
     sinY = Math.sin(yaw + driftX);
     cosP = Math.cos(pitch + driftY);
@@ -271,7 +277,7 @@
     cosR = Math.cos(profile.roll ?? 0);
     sinR = Math.sin(profile.roll ?? 0);
   }
-  function project(x, y, z) {
+  function project(x, y, z, result) {
     x -= pivot[0];
     y -= pivot[1];
     z -= pivot[2];
@@ -279,13 +285,15 @@
       depth = z * cosY - x * sinY,
       ry = y * cosP - depth * sinP,
       rz = depth * cosP + y * sinP,
-      m = 0.98 / (1 - rz / 800);
-    return [
-      ox + (cosR * horizontal - sinR * ry) * scale * m,
-      oy + (sinR * horizontal + cosR * ry) * scale * m,
-      rz,
-      m,
-    ];
+      m = 0.98 / (1 - rz / 800),
+      sx = ox + (cosR * horizontal - sinR * ry) * scale * m,
+      sy = oy + (sinR * horizontal + cosR * ry) * scale * m;
+    if (!result) return [sx, sy, rz, m];
+    result[0] = sx;
+    result[1] = sy;
+    result[2] = rz;
+    result[3] = m;
+    return result;
   }
   function fiberWidth() {
     return profile.fiberScale ?? Math.max(0.85, Math.min(1.1, 850 / Math.max(w, h)));
@@ -367,7 +375,7 @@
     const advance = () => {
       if (!embed || !gpu || !visible || paused || reduced.matches || disposed) return;
       const now = performance.now();
-      if (!down && gpu.readyToDraw()) {
+      if (!down && now >= holdDriftUntil && gpu.readyToDraw()) {
         driftClock += Math.min(0.25, (now - lastDrift) / 1000);
         driftX = 0.13 * Math.sin(driftClock * 0.09);
         driftY = 0.06 * Math.sin(driftClock * 0.062);
@@ -655,6 +663,7 @@
       solo,
       yaw: yaw + driftX,
       pitch: pitch + driftY,
+      roll: profile.roll ?? 0,
     }),
     (value) => {
       $("#pulseNote").textContent = value;
@@ -674,7 +683,8 @@
   function pulse() {
     if (!visible || !proj.length) return;
     notifyInteraction();
-    waves.start(selection, undefined, "graph");
+    if (embed) holdDriftUntil = performance.now() + 550;
+    waves.start(selection, undefined, embed ? "tap" : "graph");
   }
   function focus(i, manual = true, keepWaves = false) {
     selection = i;
@@ -809,7 +819,8 @@
     const rect = stage.getBoundingClientRect(),
       x = e.clientX - rect.left,
       y = e.clientY - rect.top;
-    const contact = window.fieldPick.hit({
+    // The held camera makes exact repeat taps reusable until the view changes.
+    const contact = lastPick && lastPick.x === x && lastPick.y === y ? lastPick.contact : window.fieldPick.hit({
       x,
       y,
       cells,
@@ -818,11 +829,15 @@
       scale,
       width: w,
       height: h,
+      originX: ox,
+      originY: oy,
       solo,
       selection,
       fiberScale: fiberWidth(),
     });
     if (contact) {
+      lastPick = { x, y, contact };
+      holdDriftUntil = performance.now() + 550;
       focus(contact.i, true, true);
       notifyInteraction();
       waves.start(contact.i, contact, "tap");
@@ -953,7 +968,10 @@
   startup = false;
   resize();
   scheduleDrift();
-  reduced.addEventListener("change", scheduleDrift);
+  reduced.addEventListener("change", () => {
+    stopPulse();
+    scheduleDrift();
+  });
 })().catch((err) => {
   document.querySelector("#loading").hidden = false;
   document.querySelector("#loading").textContent =
