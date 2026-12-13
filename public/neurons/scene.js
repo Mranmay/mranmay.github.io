@@ -1,10 +1,11 @@
 (async () => {
   "use strict";
-  const $ = (s) => document.querySelector(s),
-    root = document.documentElement;
-  const embed = root.hasAttribute("data-embed") || location.hash.includes("embed");
-  if (embed) root.setAttribute("data-embed", "");
-  let light = root.dataset.theme === "light" || location.hash.includes("light"),
+  const $ = (s) => document.querySelector(s);
+  const homepage = $("[data-neuron]");
+  const root = homepage || document.documentElement;
+  const embed = !!homepage || root.hasAttribute("data-embed") || location.hash.includes("embed");
+  if (embed && !homepage) root.setAttribute("data-embed", "");
+  let light = document.documentElement.dataset.theme === "light" || (!homepage && location.hash.includes("light")),
     paused = false,
     visible = true,
     startup = true,
@@ -16,7 +17,7 @@
     markers = $("#markers"),
     evoked = $("#evoked");
   let ctx = null;
-  const pen = markers.getContext("2d"),
+  const pen = markers?.getContext("2d"),
     pulsePen = evoked.getContext("2d");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let driftTimer = 0,
@@ -28,13 +29,17 @@
   function applyTheme(useLight) {
     if (light === useLight) return;
     light = useLight;
-    root.dataset.theme = light ? "light" : "dark";
+    if (!homepage) root.dataset.theme = light ? "light" : "dark";
     if (!startup) requestDraw();
   }
-  if (!embed) {
+  if (homepage) {
+    const html = document.documentElement;
+    new MutationObserver(() => applyTheme(html.dataset.theme === "light"))
+      .observe(html, { attributes: true, attributeFilter: ["data-theme"] });
+  } else if (!embed) {
     window.addEventListener("cohort:themechange", (event) => applyTheme(event.detail.light));
   }
-  window.addEventListener("message", (e) => {
+  if (!homepage) window.addEventListener("message", (e) => {
     if (e.source !== window.parent || !e.data || typeof e.data !== "object") return;
     if (e.data.type === "cohort:theme") {
       applyTheme(!!e.data.light);
@@ -48,17 +53,46 @@
     }
     if (e.data.type === "cohort:reset" && !startup) reset();
   });
-  const inline = document.getElementById("data");
-  let compressed;
-  if (inline) {
-    const bytes = Uint8Array.from(atob(inline.textContent.trim()), (c) => c.charCodeAt(0));
-    compressed = new Blob([bytes]).stream();
-  } else {
-    const response = await fetch(document.querySelector('meta[name="cohort-data"]').content);
-    if (!response.ok) throw new Error("Could not load cohort geometry (" + response.status + ")");
-    compressed = response.body;
+  async function loadCohort() {
+    const inline = document.getElementById("data");
+    let compressed;
+    if (inline) {
+      const bytes = Uint8Array.from(atob(inline.textContent.trim()), (c) => c.charCodeAt(0));
+      compressed = new Blob([bytes]).stream();
+    } else {
+      const url = homepage ? $("#cohort-data").href : $('meta[name="cohort-data"]').content;
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("Could not load cohort geometry (" + response.status + ")");
+      compressed = response.body;
+    }
+    return new Response(compressed.pipeThrough(new DecompressionStream("gzip"))).json();
   }
-  const dataset = await new Response(compressed.pipeThrough(new DecompressionStream("gzip"))).json();
+  const cohort = loadCohort();
+  let prepared = null;
+  if (!location.hash.includes("software")) {
+    try {
+      prepared = window.fieldTissue.prepareNeuronGL(tissue);
+    } catch (error) {
+      console.warn("WebGL setup failed", error);
+    }
+  }
+
+  // Remember a tap on the opening frame until its exact branch can be picked.
+  let pendingTap = null;
+  if (homepage) {
+    let start;
+    hit.onpointerdown = (e) => {
+      if (e.isPrimary && e.button === 0) start = { x: e.clientX, y: e.clientY };
+    };
+    hit.onpointercancel = () => { start = null; };
+    hit.onpointerup = (e) => {
+      if (!start || !e.isPrimary) return;
+      const distance = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+      start = null;
+      if (distance < 5) pendingTap = { x: e.offsetX, y: e.offsetY };
+    };
+  }
+  const dataset = await cohort;
   const { scene, info, meta, edges, tuning, sites, surfaces = {}, materials = {}, camera } = dataset;
   function signalsFor(cell) {
     const soma = cell.soma,
@@ -130,7 +164,8 @@
     if (!record) return undefined;
     if (meshTransport) {
       const [quantized, indices] = window.decodeSomaTransport(record);
-      const positions = Float32Array.from(quantized, (value) => value * surfaces.units);
+      const positions = new Float32Array(quantized.length);
+      for (let i = 0; i < positions.length; i++) positions[i] = quantized[i] * surfaces.units;
       return { positions, indices };
     }
     if (!Array.isArray(record)) return { positions: record.positions, indices: record.indices };
@@ -221,7 +256,6 @@
     c.material = window.fieldTissue.cellMaterial(c);
     window.fieldTissue.setFocalArbor(c);
     if (!signals.length && c.material.emission > 0) c.signals = signalsFor(c);
-    window.fieldPick.prepare(c);
     return c;
   }
   const cells = await window.fieldTissue.mapCells(scene, unpack),
@@ -343,7 +377,7 @@
       oy = h * 0.53;
       scale = Math.min(w / 289, h / 387) * zoom;
     }
-    $("#ruler").style.width = 50 * (info.display_units_per_um || 1) * scale + "px";
+    if (!homepage) $("#ruler").style.width = 50 * (info.display_units_per_um || 1) * scale + "px";
     orient();
   }
   function resize(initial = false) {
@@ -353,7 +387,8 @@
     dpr = Math.max(0.56, Math.min(devicePixelRatio || 1, 1.55, Math.sqrt(maxPixels / (w * h))));
     const pw = Math.round(w * dpr),
       ph = Math.round(h * dpr);
-    const canvases = [markers, evoked];
+    const canvases = [evoked];
+    if (markers) canvases.push(markers);
     if (gpu) canvases.push(tissue);
     if (ctx) canvases.push(surface);
     for (const cnv of canvases) {
@@ -362,7 +397,8 @@
         cnv.height = ph;
       }
     }
-    for (const c of [pen, pulsePen]) c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pen?.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pulsePen.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
     selectCamera(initial);
     requestDraw();
@@ -371,7 +407,7 @@
     clearTimeout(driftTimer);
     driftTimer = 0;
     lastDrift = performance.now();
-    if (!embed || !gpu || !visible || paused || reduced.matches || disposed || maxPixels < 1000000) return;
+    if (!reportedReady || !embed || !gpu || !visible || paused || reduced.matches || disposed || maxPixels < 1000000) return;
     const advance = () => {
       if (!embed || !gpu || !visible || paused || reduced.matches || disposed) return;
       const now = performance.now();
@@ -564,6 +600,33 @@
     }
     ctx.restore();
   }
+  function presentFirstFrame() {
+    if (reportedReady || disposed) return;
+    if (homepage && gpu && !gpu.readyToDraw()) {
+      // A submitted GPU draw may still be in flight on a cold graphics driver.
+      requestAnimationFrame(presentFirstFrame);
+      return;
+    }
+    reportedReady = true;
+    root.dataset.rendered = "true";
+    if (homepage) {
+      homepage.classList.add("ready");
+      syncPlayback();
+    } else {
+      $("#loading").hidden = true;
+      if (embed) window.parent.postMessage({ type: "cohort:ready", renderer: root.dataset.renderer }, "*");
+    }
+    // A tap can build any missing groups on demand before this warm-up completes.
+    requestAnimationFrame(() => {
+      if (!disposed) window.fieldTissue.mapCells(cells, window.fieldPick.prepare);
+    });
+    if (pendingTap) {
+      stimulateAt(pendingTap.x, pendingTap.y);
+      pendingTap = null;
+    }
+    scheduleDrift();
+  }
+
   function draw() {
     drawReq = 0;
     if (!needs || disposed || !visible) return;
@@ -600,16 +663,11 @@
     }
     drawMarkers();
     waves.repaint();
-    const mode = gpu ? "webgl" : "software";
-    root.dataset.renderer = mode;
-    root.dataset.rendered = "true";
-    $("#loading").hidden = true;
-    if (embed && !reportedReady) {
-      window.parent.postMessage({ type: "cohort:ready", renderer: mode }, "*");
-      reportedReady = true;
-    }
+    root.dataset.renderer = gpu ? "webgl" : "software";
+    if (!reportedReady) presentFirstFrame();
   }
   function drawMarkers() {
+    if (!pen) return;
     pen.clearRect(0, 0, w, h);
     if (!proj.length) return;
     stimulus?.paint({ ctx: pen, proj, cells, scale, width: w, height: h, light, solo, selection });
@@ -666,14 +724,15 @@
       roll: profile.roll ?? 0,
     }),
     (value) => {
-      $("#pulseNote").textContent = value;
+      if (!homepage) $("#pulseNote").textContent = value;
     },
   );
   let notified = false;
   function notifyInteraction() {
     if (embed && !notified) {
       notified = true;
-      window.parent.postMessage({ type: "cohort:interaction" }, "*");
+      if (homepage) homepage.classList.add("has-interacted");
+      else window.parent.postMessage({ type: "cohort:interaction" }, "*");
     }
   }
   function stopPulse() {
@@ -690,6 +749,14 @@
     selection = i;
     selectedByUser = manual;
     if (!keepWaves) stopPulse();
+    if (homepage) {
+      const link = homepage.querySelector("[data-explore-neurons]");
+      const url = new URL(link.href);
+      if (manual) url.searchParams.set("cell", cells[i].id);
+      else url.searchParams.delete("cell");
+      link.href = url.href;
+      return;
+    }
     partners = new Set();
     let ins = 0,
       outs = 0,
@@ -763,35 +830,54 @@
     circuit?.reset();
     following = false;
     solo = showMarks = selectedByUser = false;
-    $("#solo").setAttribute("aria-pressed", "false");
-    $("#marks").setAttribute("aria-pressed", "false");
+    if (!homepage) {
+      $("#solo").setAttribute("aria-pressed", "false");
+      $("#marks").setAttribute("aria-pressed", "false");
+    }
     selectCamera(true);
     focus(anchor, false);
   }
-  for (const [i, c] of cells.entries()) {
-    const op = document.createElement("option");
-    op.value = i;
-    op.textContent = "Neuron " + (meta[i][0] || c.id) + (i === anchor ? " · featured" : "");
-    $("#cells").append(op);
+  const playback = homepage?.querySelector(".playback");
+  function syncPlayback() {
+    playback.hidden = reduced.matches || !reportedReady;
+    playback.toggleAttribute("data-paused", paused);
+    playback.title = paused ? "Play animation" : "Pause animation";
+    playback.setAttribute("aria-label", playback.title);
   }
-  $("#cells").onchange = () => focus(Number($("#cells").value));
-  $("#pulse").onclick = $("#mobilePulse").onclick = pulse;
-  $("#marks").onclick = () => {
-    showMarks = !showMarks;
-    $("#marks").setAttribute("aria-pressed", String(showMarks));
-    focus(selection);
-  };
-  $("#solo").onclick = () => {
-    solo = !solo;
-    selectedByUser = true;
-    $("#solo").setAttribute("aria-pressed", String(solo));
-    selectCamera();
-    requestDraw();
-  };
-  $("#reset").onclick = reset;
+  if (homepage) {
+    playback.onclick = () => {
+      paused = !paused;
+      stopPulse();
+      scheduleDrift();
+      syncPlayback();
+    };
+    reduced.addEventListener("change", syncPlayback);
+  } else {
+    for (const [i, c] of cells.entries()) {
+      const op = document.createElement("option");
+      op.value = i;
+      op.textContent = "Neuron " + (meta[i][0] || c.id) + (i === anchor ? " · featured" : "");
+      $("#cells").append(op);
+    }
+    $("#cells").onchange = () => focus(Number($("#cells").value));
+    $("#pulse").onclick = $("#mobilePulse").onclick = pulse;
+    $("#marks").onclick = () => {
+      showMarks = !showMarks;
+      $("#marks").setAttribute("aria-pressed", String(showMarks));
+      focus(selection);
+    };
+    $("#solo").onclick = () => {
+      solo = !solo;
+      selectedByUser = true;
+      $("#solo").setAttribute("aria-pressed", String(solo));
+      selectCamera();
+      requestDraw();
+    };
+    $("#reset").onclick = reset;
+  }
   let down = null;
   hit.onpointerdown = (e) => {
-    if (!proj.length || !e.isPrimary || e.button !== 0) return;
+    if (!e.isPrimary || e.button !== 0) return;
     down = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw, pitch, drag: false };
     if (!embed || e.pointerType !== "touch") hit.setPointerCapture(e.pointerId);
   };
@@ -820,6 +906,10 @@
       x = e.clientX - rect.left,
       y = e.clientY - rect.top;
     // The held camera makes exact repeat taps reusable until the view changes.
+    if (!reportedReady) pendingTap = { x, y };
+    else stimulateAt(x, y);
+  };
+  function stimulateAt(x, y) {
     const contact = lastPick && lastPick.x === x && lastPick.y === y ? lastPick.contact : window.fieldPick.hit({
       x,
       y,
@@ -842,7 +932,7 @@
       notifyInteraction();
       waves.start(contact.i, contact, "tap");
     }
-  };
+  }
   hit.onpointercancel = () => {
     down = null;
   };
@@ -864,13 +954,24 @@
     if (e.key === "ArrowDown") pitch = Math.min(1.02, pitch + 0.1);
     requestDraw();
   };
-  document.addEventListener("visibilitychange", () => {
-    visible = !document.hidden;
-    if (!visible) {
+  let inView = true;
+  function syncVisibility() {
+    visible = inView && !document.hidden;
+    if (visible) requestDraw();
+    else {
+      pendingTap = null;
       stopPulse();
-    } else requestDraw();
+    }
     scheduleDrift();
-  });
+  }
+  document.addEventListener("visibilitychange", syncVisibility);
+  if (homepage) {
+    new IntersectionObserver(([entry]) => {
+      if (inView === entry.isIntersecting) return;
+      inView = entry.isIntersecting;
+      syncVisibility();
+    }).observe(homepage);
+  }
   function useSoftware() {
     gpu = null;
     ctx = surface.getContext("2d", { alpha: false });
@@ -890,7 +991,7 @@
     stopPulse();
     cancelAnimationFrame(drawReq);
   });
-  if (embed) root.dataset.theme = light ? "light" : "dark";
+  if (embed && !homepage) root.dataset.theme = light ? "light" : "dark";
   resize(true);
   focus(firstCell, requestedIndex >= 0);
   new ResizeObserver(() => resize()).observe(stage);
@@ -946,9 +1047,9 @@
     window.addEventListener("cohort:tab", (event) => displayTab(event.detail.key));
     displayTab(window.cohortInspector.active);
   }
-  if (!location.hash.includes("software")) {
+  if (prepared) {
     try {
-      gpu = await window.fieldTissue.initNeuronGL(tissue, cells);
+      gpu = await window.fieldTissue.initNeuronGL(tissue, cells, prepared);
     } catch (error) {
       console.warn("WebGL initialization failed", error);
     }
@@ -967,14 +1068,15 @@
   if (!gpu) useSoftware();
   startup = false;
   resize();
-  scheduleDrift();
   reduced.addEventListener("change", () => {
     stopPulse();
     scheduleDrift();
   });
 })().catch((err) => {
-  document.querySelector("#loading").hidden = false;
-  document.querySelector("#loading").textContent =
-    "The neuron field could not be decoded. Open the file in a current desktop or mobile browser.";
+  const loading = document.querySelector("#loading");
+  if (loading) {
+    loading.hidden = false;
+    loading.textContent = "The neuron field could not be decoded. Open the file in a current desktop or mobile browser.";
+  }
   console.error(err);
 });

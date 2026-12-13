@@ -1,11 +1,10 @@
 <figure class="specimen" data-neuron aria-label="Interactive MICrONS neuron reconstructions">
-  <iframe
-    class="neuron-frame"
-    src="/neurons/#embed"
-    title="Neuron field. Drag to rotate, tap a neuron or branch to stimulate it, or focus the field and press Enter."
-    loading="eager"
-  ></iframe>
-  <noscript><span class="fallback-art" aria-hidden="true"></span></noscript>
+  <div id="stage">
+    <canvas id="fallback" aria-hidden="true"></canvas>
+    <canvas id="tissue" aria-hidden="true"></canvas>
+    <canvas id="scene" tabindex="0" aria-label="Neuron field. Drag to rotate, tap a neuron or branch to stimulate it, or press Enter."></canvas>
+    <canvas id="evoked" aria-hidden="true"></canvas>
+  </div>
   <div class="field-controls">
     <span class="gesture-hint" aria-hidden="true">
       <span class="mouse-hint">Drag to rotate · Click to light up</span>
@@ -27,79 +26,10 @@
   </div>
 </figure>
 
-<script>
-  function bind(figure: HTMLElement) {
-    const frame = figure.querySelector<HTMLIFrameElement>(".neuron-frame")!;
-    const playback = figure.querySelector<HTMLButtonElement>(".playback")!;
-    const explore = figure.querySelector<HTMLAnchorElement>("[data-explore-neurons]")!;
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-    let paused = false;
-    let visible = true;
-    let activeDocument: Document | null = null;
-    let lastLight: boolean | undefined;
-    let lastPaused: boolean | undefined;
-
-    function sync() {
-      const target = frame.contentWindow;
-      const frameDocument = frame.contentDocument;
-      if (!target || !frameDocument?.documentElement?.hasAttribute("data-embed")) return;
-      if (frameDocument !== activeDocument) {
-        activeDocument = frameDocument;
-        lastLight = undefined;
-        lastPaused = undefined;
-      }
-      const light = document.documentElement.dataset.theme === "light";
-      const stopped = paused || !visible || document.hidden;
-      // Apply changes to the same-origin frame before a subsequent click or key can stimulate it.
-      if (light !== lastLight) {
-        target.dispatchEvent(new MessageEvent("message", { source: window, data: { type: "cohort:theme", light } }));
-        lastLight = light;
-      }
-      if (stopped !== lastPaused) {
-        target.dispatchEvent(new MessageEvent("message", { source: window, data: { type: "cohort:pause", paused: stopped } }));
-        lastPaused = stopped;
-      }
-      playback.hidden = reduced.matches || !figure.classList.contains("ready");
-      playback.toggleAttribute("data-paused", paused);
-      playback.title = paused ? "Play animation" : "Pause animation";
-      playback.setAttribute("aria-label", playback.title);
-    }
-
-    function ready() {
-      figure.classList.add("ready");
-      // The parent can send a command before the new frame installs its listeners.
-      lastLight = undefined;
-      lastPaused = undefined;
-      sync();
-    }
-    window.addEventListener("message", event => {
-      if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
-      if (event.data?.type === "cohort:ready") ready();
-      if (event.data?.type === "cohort:interaction") figure.classList.add("has-interacted");
-      if (event.data?.type === "cohort:selection") {
-        const rootId = event.data.rootId;
-        if (typeof rootId === "string" && /^\d{18}$/.test(rootId)) {
-          const url = new URL(explore.href);
-          url.searchParams.set("cell", rootId);
-          explore.href = url.href;
-        }
-      }
-    });
-    function checkFrame() {
-      if (frame.contentDocument?.documentElement?.dataset.rendered === "true") ready();
-      else sync();
-    }
-    frame.addEventListener("load", checkFrame);
-    playback.addEventListener("click", () => { paused = !paused; sync(); });
-    reduced.addEventListener("change", sync);
-    document.addEventListener("visibilitychange", sync);
-    new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); }).observe(figure);
-    checkFrame();
-  }
-  const figure = document.querySelector<HTMLElement>("[data-neuron]");
-  if (figure) bind(figure);
-</script>
+<script is:inline defer src="/neurons/tissue.js?v=4"></script>
+<script is:inline defer src="/neurons/decode-membrane.js?v=2"></script>
+<script is:inline defer src="/neurons/field-pick.js?v=2"></script>
+<script is:inline defer src="/neurons/scene.js?v=4"></script>
 
 <style>
   .specimen {
@@ -119,30 +49,35 @@
     --control-bg: #ffffffb8;
     --control-border: #24202d55;
   }
-  .neuron-frame, .fallback-art {
-    display: block;
+  #stage, #stage canvas {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
-    border: 0;
-    background: var(--field-matte);
+    display: block;
   }
-  .fallback-art {
-    background: var(--field-matte) url("/images/microns-tissue-glow-dark.webp")
-      center/cover no-repeat;
-    background-image: image-set(
-      url("/images/microns-tissue-glow-dark.avif") type("image/avif"),
-      url("/images/microns-tissue-glow-dark.webp") type("image/webp")
-    );
+  /* Match the camera's cover crop while the live geometry is downloading. */
+  .specimen:not(.ready) #stage::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: var(--field-matte) url("/neurons/first-dark.webp") 50.328% 54.399% / cover no-repeat;
   }
-  :global([data-theme="light"]) .fallback-art {
-    background-image: url("/images/microns-tissue-luminous-light.webp");
-    background-image: image-set(
-      url("/images/microns-tissue-luminous-light.avif") type("image/avif"),
-      url("/images/microns-tissue-luminous-light.webp") type("image/webp")
-    );
+  :global([data-theme="light"]) .specimen:not(.ready) #stage::after {
+    background-image: url("/neurons/first-light.webp");
   }
+  @media (max-width: 729px) {
+    .specimen:not(.ready) #stage::after { background-position-y: 53.5%; }
+  }
+  #stage canvas { pointer-events: none; }
+  #stage #scene {
+    cursor: grab;
+    pointer-events: auto;
+    touch-action: pan-y pinch-zoom;
+    outline-offset: -4px;
+  }
+  #stage #scene:active { cursor: grabbing; }
   .playback[hidden] { display: none; }
   @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
     /* Reserve the control's space even under the site's global [hidden] rule. */

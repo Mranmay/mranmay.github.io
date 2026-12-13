@@ -562,10 +562,12 @@ void main(){
     }
     return [pack(dark, 0), pack(light, 255)];
   }
-  function appendSurface(cell, surface, pigment, packed, triangles, cellIndex) {
+  function appendSurface(cell, surface, pigment, mesh, cellIndex) {
     const { positions, indices } = surface;
     const normals = new Float32Array(positions.length);
-    const base = packed.length / 9;
+    const base = mesh.vertexOffset / 9;
+    let vertexOffset = mesh.vertexOffset, indexOffset = mesh.indexOffset;
+    const packed = mesh.vertices, triangles = mesh.indices;
     for (let i = 0; i < indices.length; i += 3) {
       const a = indices[i] * 3,
         b = indices[i + 1] * 3,
@@ -584,23 +586,27 @@ void main(){
         normals[offset + 1] += ny;
         normals[offset + 2] += nz;
       }
-      triangles.push(base + indices[i], base + indices[i + 1], base + indices[i + 2]);
+      triangles[indexOffset++] = base + indices[i];
+      triangles[indexOffset++] = base + indices[i + 1];
+      triangles[indexOffset++] = base + indices[i + 2];
     }
     for (let i = 0; i < positions.length; i += 3) {
       const magnitude = Math.hypot(normals[i], normals[i + 1], normals[i + 2]) || 1;
-      packed.push(
-        cell.soma.x + positions[i],
-        cell.soma.y + positions[i + 1],
-        cell.soma.z + positions[i + 2],
-        normals[i] / magnitude,
-        normals[i + 1] / magnitude,
-        normals[i + 2] / magnitude,
-        ...pigment,
-        cellIndex,
-      );
+      packed[vertexOffset++] = cell.soma.x + positions[i];
+      packed[vertexOffset++] = cell.soma.y + positions[i + 1];
+      packed[vertexOffset++] = cell.soma.z + positions[i + 2];
+      packed[vertexOffset++] = normals[i] / magnitude;
+      packed[vertexOffset++] = normals[i + 1] / magnitude;
+      packed[vertexOffset++] = normals[i + 2] / magnitude;
+      packed[vertexOffset++] = pigment[0];
+      packed[vertexOffset++] = pigment[1];
+      packed[vertexOffset++] = cellIndex;
     }
+    mesh.vertexOffset = vertexOffset;
+    mesh.indexOffset = indexOffset;
   }
-  async function initNeuronGL(canvas, cells) {
+
+  function prepareNeuronGL(canvas) {
     let candidate;
     try {
       candidate = canvas.getContext("webgl2", {
@@ -623,34 +629,29 @@ void main(){
       gl.compileShader(shader);
       return shader;
     }
-    const parallelCompile = gl.getExtension("KHR_parallel_shader_compile");
-    async function link(vertex, fragment) {
-      const vert = compile(gl.VERTEX_SHADER, vertex),
-        frag = compile(gl.FRAGMENT_SHADER, fragment);
-      const program2 = gl.createProgram();
-      if (vert && frag && program2) {
-        gl.attachShader(program2, vert);
-        gl.attachShader(program2, frag);
-        gl.linkProgram(program2);
+    function link(vertex, fragment) {
+      const vert = compile(gl.VERTEX_SHADER, vertex), frag = compile(gl.FRAGMENT_SHADER, fragment);
+      const program = vert && frag ? gl.createProgram() : null;
+      if (program) {
+        gl.attachShader(program, vert);
+        gl.attachShader(program, frag);
+        gl.linkProgram(program);
       }
       if (vert) gl.deleteShader(vert);
       if (frag) gl.deleteShader(frag);
-      if (program2 && parallelCompile) {
-        while (
-          !gl.isContextLost() &&
-          !gl.getProgramParameter(program2, parallelCompile.COMPLETION_STATUS_KHR)
-        ) {
-          await new Promise((resolve) => setTimeout(resolve, 16));
-        }
-      }
-      if (!program2 || !gl.getProgramParameter(program2, gl.LINK_STATUS)) {
-        if (program2) gl.deleteProgram(program2);
-        return null;
-      }
-      return program2;
+      return program;
     }
-    // The GPU can compile both programs while the CPU prepares the neuron geometry.
-    const programs = Promise.all([link(vertexSource, fragmentSource), link(opticalVertex, opticalFragment)]);
+    // Submit both programs before checking their status. The driver can compile
+    // while the cohort downloads and the CPU builds geometry, even without KHR.
+    const parallel = gl.getExtension("KHR_parallel_shader_compile");
+    const programs = [link(vertexSource, fragmentSource), link(opticalVertex, opticalFragment)];
+    gl.flush();
+    return { gl, programs, parallel };
+  }
+
+  async function initNeuronGL(canvas, cells, prepared = prepareNeuronGL(canvas)) {
+    if (!prepared) return null;
+    const { gl, programs, parallel } = prepared;
     const sorted = cells.slice().sort((a, b) => a.soma.z - b.soma.z);
     const cellIndices = new Map(cells.map((c, i) => [c.id, i]));
     let currentCell = 0;
@@ -658,8 +659,16 @@ void main(){
     const somas = [];
     const luminousFibers = [];
     const glowSites = [];
-    const meshVertices = [],
-      triangles = [];
+    let vertexCount = 0, indexCount = 0;
+    for (const { surface } of cells) {
+      if (!surface?.indices.length) continue;
+      vertexCount += surface.positions.length / 3;
+      indexCount += surface.indices.length;
+    }
+    const geometry = {
+      vertices: new Float32Array(vertexCount * 9), indices: new Uint32Array(indexCount),
+      vertexOffset: 0, indexOffset: 0,
+    };
     function append(out, a, b, pigment, radiusA, radiusB) {
       out.push(a.x, a.y, a.z, b.x, b.y, b.z, pigment[0], pigment[1], radiusA, radiusB, currentCell);
     }
@@ -694,7 +703,7 @@ void main(){
       }
       const surface = cell.surface;
       if (surface?.indices.length) {
-        appendSurface(cell, surface, pigment, meshVertices, triangles, currentCell);
+        appendSurface(cell, surface, pigment, geometry, currentCell);
       } else {
         const { axis, elongation } = somaAxes(cell);
         const pivot = cell.soma;
@@ -738,7 +747,17 @@ void main(){
         }
       }
     });
-    const [program, opticalProgram] = await programs;
+    if (parallel) {
+      const pending = p => p && !gl.getProgramParameter(p, parallel.COMPLETION_STATUS_KHR);
+      while (!gl.isContextLost() && programs.some(pending)) {
+        await new Promise(resolve => setTimeout(resolve, 16));
+      }
+    }
+    const [program, opticalProgram] = programs.map(p => {
+      if (!p || gl.getProgramParameter(p, gl.LINK_STATUS)) return p;
+      gl.deleteProgram(p);
+      return null;
+    });
     if (!program || gl.isContextLost()) {
       gl.deleteProgram(program);
       gl.deleteProgram(opticalProgram);
@@ -762,7 +781,7 @@ void main(){
       }
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, data instanceof Float32Array ? data : new Float32Array(data), gl.STATIC_DRAW);
       for (let i = 0; i < (instanced ? 4 : 3); i++) {
         gl.enableVertexAttribArray(i);
         gl.vertexAttribPointer(
@@ -788,15 +807,14 @@ void main(){
     }
     const lines = upload(fibers),
       points = upload(somas);
-    const mesh = triangles.length ? upload(meshVertices, false) : null;
+    const mesh = indexCount ? upload(geometry.vertices, false) : null;
     const elementBuffer = mesh ? gl.createBuffer() : null;
     if (mesh && elementBuffer) {
       gl.bindVertexArray(mesh.vao);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elementBuffer);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(triangles), gl.STATIC_DRAW);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geometry.indices, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
     }
-    const indexCount = triangles.length;
     const lightLayer = luminousFibers.length ? upload(luminousFibers) : null;
     const lightCount = luminousFibers.length / 11;
     const clouds = glowSites.length ? upload(glowSites) : null;
@@ -1614,6 +1632,6 @@ void main(){
 
   // Initialization
   Object.assign(window, {
-    fieldTissue: { initNeuronGL, cellMaterial, createActivation, mapCells, setFocalArbor: () => {} },
+    fieldTissue: { prepareNeuronGL, initNeuronGL, cellMaterial, createActivation, mapCells, setFocalArbor: () => {} },
   });
 })();
