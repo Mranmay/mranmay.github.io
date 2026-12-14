@@ -62,6 +62,20 @@ const profile = Astro.url.pathname === "/" && {
 />
 <meta name="generator" content={Astro.generator} />
 <link rel="sitemap" href="/sitemap-index.xml" />
+{profile && (
+  <>
+    <script is:inline>
+      // Start only the saved theme's first frame, before the stylesheet arrives.
+      const preview = document.createElement("link");
+      preview.rel = "preload";
+      preview.as = "image";
+      preview.fetchPriority = "high";
+      preview.href = "/neurons/first-" + document.documentElement.dataset.theme + ".webp";
+      document.head.append(preview);
+    </script>
+    <link id="cohort-data" rel="preload" as="fetch" href="/neurons/cohort-34490a4689d6.bin" crossorigin="anonymous" />
+  </>
+)}
 
 <link rel="alternate" type="application/rss+xml" title="Mranmay Shetty’s blog" href="/rss.xml" />
 

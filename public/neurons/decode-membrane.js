@@ -1,6 +1,13 @@
 /** Losslessly expand one indexed membrane. Coordinates are signed integer grid units. */
 window.decodeSomaTransport = function decodeSomaTransport(encoded) {
-  const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+  let bytes;
+  if (typeof Uint8Array.fromBase64 === "function") {
+    bytes = Uint8Array.fromBase64(encoded);
+  } else {
+    const binary = atob(encoded);
+    bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  }
   const view = new DataView(bytes.buffer);
   const vertexCount = view.getUint16(0, true);
   const faceCount = view.getUint16(2, true);
