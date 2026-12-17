@@ -17,7 +17,7 @@ export const PROFILE_LINKS = [
     href: "https://scholar.google.com/citations?user=WetO57EAAAAJ&hl=en",
   },
   { label: "LinkedIn", href: "https://www.linkedin.com/in/mranmay/" },
-  { label: "Neurotree", href: "https://neurotree.org/neurotree/tree.php?pid=921747" },
+  { label: "Neurotree", href: "https://www.neurotree.org/neurotree/tree.php?pid=921747" },
   { label: "Bluesky", href: "https://bsky.app/profile/mranmay.bsky.social" },
   { label: "GitHub", href: "https://github.com/Mranmay" },
   { label: "Email", href: "mailto:mranmays@gmail.com" },
