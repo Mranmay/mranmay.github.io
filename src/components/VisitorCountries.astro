@@ -137,11 +137,91 @@
     });
   }
 
+  const pageId = location.origin === "https://mranmay.github.io" ? crypto.randomUUID() : "";
+
+  function startActivity() {
+    const url = new URL("/activity", endpoint);
+    const key = "ms-activity-session";
+    let memory = { id: crypto.randomUUID(), last: Date.now() };
+    function session() {
+      const now = Date.now();
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(key) || "null");
+        if (saved?.id && Number.isFinite(saved.last)) memory = saved;
+      } catch { /* Storage may be unavailable. */ }
+      if (now - memory.last >= 1800000) memory.id = crypto.randomUUID();
+      memory.last = now;
+      try { sessionStorage.setItem(key, JSON.stringify(memory)); } catch {}
+      return memory.id;
+    }
+    let ref = "";
+    try { ref = new URL(document.referrer).hostname; } catch {}
+    function record(event: string, target?: string) {
+      const body = JSON.stringify({
+        id: crypto.randomUUID(), pageId, session: session(), event,
+        page: location.pathname, target, ref
+      });
+      void fetch(url, {
+        method: "POST", body, keepalive: true, credentials: "omit",
+        referrerPolicy: "no-referrer", cache: "no-store"
+      }).catch(() => {});
+    }
+
+    record("view");
+    window.addEventListener("pageshow", e => { if (e.persisted) record("return"); });
+    function follow(e: MouseEvent) {
+      if (e.button > 1 || !(e.target instanceof Element)) return;
+      const link = e.target.closest<HTMLAnchorElement>("a[href]");
+      if (!link || !/^https?:$/.test(link.protocol)) return;
+      const path = link.pathname;
+      if (/\.pdf$/i.test(path)) {
+        record(link.hasAttribute("download") ? "pdf_download_click" : "pdf_click",
+          link.origin === location.origin ? path : "/external.pdf");
+      } else if (link.origin === location.origin) {
+        if (/^\/cv\/?$/.test(path)) record("cv_click", path);
+        if (/^\/personal\/?$/.test(path)) record("personal_click", path);
+        if (link.hash === "#publications") record("papers_click", path);
+      }
+    }
+    document.addEventListener("click", follow, true);
+    document.addEventListener("auxclick", follow, true);
+    if (/^\/cv\/?$/.test(location.pathname))
+      window.addEventListener("beforeprint", () => record("print_dialog"));
+
+    if (/^\/personal\/?$/.test(location.pathname)) {
+      function watchUnlock() {
+        record("quiz_shown");
+        const note = document.getElementById("note");
+        if (!note) return;
+        const observer = new MutationObserver(() => {
+          if (!note.hidden) {
+            observer.disconnect();
+            record("personal_unlocked");
+          }
+        });
+        observer.observe(note, { attributes: true, attributeFilter: ["hidden"] });
+      }
+      if (document.getElementById("quiz")) watchUnlock();
+      else document.addEventListener("personal:opened", watchUnlock, { once: true });
+    }
+    const heading = document.getElementById("publications-heading");
+    if (heading && "IntersectionObserver" in window) {
+      const observer = new IntersectionObserver(entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          observer.disconnect();
+          record("papers_visible");
+        }
+      });
+      observer.observe(heading);
+    }
+  }
+  if (pageId) startActivity();
+
   async function loadCountries() {
     root.hidden = false;
     highlights.textContent = "Loading counts…";
     // A fresh key per page load lets repeat visits count while keeping a retry idempotent.
-    const token = location.origin === "https://mranmay.github.io" ? crypto.randomUUID() : "";
+    const token = pageId;
     let visit = token;
     if (token) {
       try {
