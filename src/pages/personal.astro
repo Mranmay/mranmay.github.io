@@ -32,6 +32,7 @@ import Layout from "@/layouts/Layout.astro";
     </template>
   </section>
   <script>
+    import { siteCheck } from "@/components/site-check";
     import { about, postPersonal, requestPersonalPosition, savePersonalPosition } from "@/components/personal-access";
 
     const template = document.querySelector<HTMLTemplateElement>("#personal-content")!;
@@ -160,7 +161,7 @@ import Layout from "@/layouts/Layout.astro";
 
     async function enter() {
       if (departure.signal.aborted) return;
-      if (window.top !== window.self || !navigator.geolocation) {
+      if (siteCheck || window.top !== window.self || !navigator.geolocation) {
         returnToAbout();
         return;
       }

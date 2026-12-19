@@ -48,6 +48,7 @@
 </style>
 
 <script>
+  import { siteCheck } from "./site-check";
   const root = document.getElementById("visitor-countries")!;
   const highlights = document.getElementById("country-highlights")!;
   const details = document.querySelector<HTMLDetailsElement>("#country-details")!;
@@ -137,7 +138,7 @@
     });
   }
 
-  const pageId = location.origin === "https://mranmay.github.io" ? crypto.randomUUID() : "";
+  const pageId = !siteCheck && location.origin === "https://mranmay.github.io" ? crypto.randomUUID() : "";
 
   function startActivity() {
     const url = new URL("/activity", endpoint);
